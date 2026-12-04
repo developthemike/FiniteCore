@@ -12,6 +12,8 @@ namespace {
 
 const char* kColormaps[] = {"inferno", "viridis", "turbo", "gray"};
 const char* kViewModes[] = {"surface", "clip", "octant", "slices"};
+const std::vector<std::string> kElasticFields = {"von_mises", "displacement", "ux", "uy",  "uz", "sxx",
+                                                 "syy",       "szz",          "sxy", "syz", "sxz"};
 
 std::string fmt(double v) {
     char buf[32];
@@ -199,7 +201,52 @@ void parseTube(const SectionReader& r, const Constants& consts, MeshDef& md) {
         if (r.has(key)) r.fail(key, "not used by tube meshes (use length, bend, radius, section, cavity, cells)");
 }
 
+// I-beam: a doubly symmetric I-section (flanges + web) extruded along x.
+void parseIBeam(const SectionReader& r, MeshDef& md) {
+    md.kind = "ibeam";
+    md.dim = 3;
+    md.length = positive(r, "length", r.numberRequired("length"));
+    md.height = positive(r, "height", r.numberRequired("height"));
+    md.width = positive(r, "width", r.numberRequired("width"));
+    md.web = positive(r, "web", r.numberRequired("web"));
+    md.flange = positive(r, "flange", r.numberRequired("flange"));
+    if (!(md.web < md.width)) r.fail("web", "the web must be thinner than the flange width");
+    if (!(2.0 * md.flange < md.height)) r.fail("flange", "the two flanges must be thinner than the height");
+    const std::vector<double> cells = r.numbers("cells");
+    md.cells[1] = 8;  // across the flange width
+    md.cells[2] = 1;  // at least this many through each plate
+    if (!cells.empty()) {
+        if (cells.size() < 2 || cells.size() > 3) r.fail("cells", "an ibeam expects cells = along, across[, through]");
+        md.cells[0] = countFromList(r, "cells", cells[0]);
+        md.cells[1] = countFromList(r, "cells", cells[1]);
+        if (cells.size() == 3) md.cells[2] = countFromList(r, "cells", cells[2]);
+    } else {
+        // Cells about twice as long as they are wide in the section.
+        md.cells[0] = std::max(1, static_cast<int>(std::lround(md.length / (2.0 * md.width / md.cells[1]))));
+    }
+    const std::vector<double> origin = r.numbers("origin");
+    if (!origin.empty()) {
+        if (origin.size() != 3) r.fail("origin", "expected origin = x0, y0, z0 (centroid of the start section)");
+        for (int a = 0; a < 3; ++a) md.origin[a] = origin[a];
+    }
+    for (const char* key : {"size", "nx", "ny", "nz", "thickness", "pattern", "bend", "radius", "section", "cavity"})
+        if (r.has(key)) r.fail(key, "not used by ibeam meshes (use length, height, width, web, flange, cells, origin)");
+}
+
 }  // namespace
+
+const std::vector<std::string>& elasticFieldNames() { return kElasticFields; }
+
+const char* supportTypeName(SupportType t) {
+    switch (t) {
+        case SupportType::Fixed: return "fixed";
+        case SupportType::Displacement: return "displacement";
+        case SupportType::Pressure: return "pressure";
+        case SupportType::Traction: return "traction";
+        case SupportType::Force: return "force";
+        default: return "free";
+    }
+}
 
 const char* colormapName(int index) {
     if (index < 0 || index > 3) index = 0;
@@ -278,6 +325,24 @@ ProblemDef parseProblem(const Config& cfg) {
 
     SectionReader global = reader("");
     p.title = global.str("title", stem);
+    const std::string physics = toLower(global.str("physics", "heat"));
+    if (physics == "heat" || physics == "thermal") {
+        p.physics = Physics::Heat;
+    } else if (physics == "elasticity" || physics == "structural") {
+        p.physics = Physics::Elasticity;
+    } else {
+        global.fail("physics", "expected heat or elasticity");
+    }
+    const bool elastic = p.physics == Physics::Elasticity;
+    // Sections that only one of the physics uses: say so instead of ignoring them.
+    auto onlyFor = [&](const std::string& name, bool allowed, const char* what) {
+        if (!allowed && (cfg.section(name) || !cfg.sectionsWithPrefix(name).empty()))
+            throw std::runtime_error(cfg.path + ": [" + name + "] " + what);
+    };
+    onlyFor("initial", !elastic, "is for heat problems (elasticity starts from the undeformed shape)");
+    onlyFor("source", !elastic, "is for heat problems (use [gravity] or a boundary load for elasticity)");
+    onlyFor("faces", !elastic, "is for 2D heat problems");
+    onlyFor("gravity", elastic, "is for elasticity problems (physics = elasticity)");
 
     // ---- mesh -------------------------------------------------------------
     SectionReader mesh = reader("mesh");
@@ -285,35 +350,61 @@ ProblemDef parseProblem(const Config& cfg) {
     const std::string mtype = toLower(mesh.str("type", ""));
     if (mtype == "tube") {
         parseTube(mesh, consts, p.mesh);
+    } else if (mtype == "ibeam" || mtype == "i-beam") {
+        parseIBeam(mesh, p.mesh);
     } else {
         parseBlock(mesh, mtype, p.mesh);
     }
     const int dim = p.mesh.dim;
     const std::string sp = dim == 3 ? "xyz" : "xy";
     const std::string spt = sp + "t";
+    if (elastic && dim != 3) mesh.fail("type", "elasticity needs a 3D mesh (box, tube or ibeam)");
+    p.mesh.order = mesh.integer("order", elastic ? 2 : 1);
+    if (p.mesh.order != 1 && p.mesh.order != 2) mesh.fail("order", "expected 1 (linear) or 2 (quadratic) elements");
+    if (!elastic && p.mesh.order != 1) mesh.fail("order", "heat problems use linear elements (order = 1)");
 
     // ---- materials --------------------------------------------------------
     SectionReader mat = reader("material");
     if (!mat.exists()) throw std::runtime_error(cfg.path + ": missing [material] section");
     p.baseMaterial.name = "base";
-    p.baseMaterial.conductivity = positive(mat, "conductivity", mat.numberRequired("conductivity"));
-    p.baseMaterial.density = positive(mat, "density", mat.numberRequired("density"));
-    p.baseMaterial.specificHeat = positive(mat, "specific_heat", mat.numberRequired("specific_heat"));
+    auto poisson = [](const SectionReader& r, double v) {
+        if (!(v > -1.0 && v < 0.5)) r.fail("poisson_ratio", "must be in (-1, 0.5)");
+        return v;
+    };
+    if (elastic) {
+        p.baseMaterial.youngs = positive(mat, "youngs_modulus", mat.numberRequired("youngs_modulus"));
+        p.baseMaterial.poisson = poisson(mat, mat.numberRequired("poisson_ratio"));
+        p.baseMaterial.density = mat.number("density", 0.0);
+        if (p.baseMaterial.density < 0) mat.fail("density", "must be >= 0");
+    } else {
+        p.baseMaterial.conductivity = positive(mat, "conductivity", mat.numberRequired("conductivity"));
+        p.baseMaterial.density = positive(mat, "density", mat.numberRequired("density"));
+        p.baseMaterial.specificHeat = positive(mat, "specific_heat", mat.numberRequired("specific_heat"));
+    }
     for (const ConfigSection* s : cfg.sectionsWithPrefix("material")) {
         SectionReader r(cfg, s, consts);
         MaterialDef m;
         m.name = s->name.substr(std::string("material.").size());
         m.region = parseRegion(r, true, dim);
-        m.conductivity = positive(r, "conductivity", r.number("conductivity", p.baseMaterial.conductivity));
-        m.density = positive(r, "density", r.number("density", p.baseMaterial.density));
-        m.specificHeat = positive(r, "specific_heat", r.number("specific_heat", p.baseMaterial.specificHeat));
+        if (elastic) {
+            m.youngs = positive(r, "youngs_modulus", r.number("youngs_modulus", p.baseMaterial.youngs));
+            m.poisson = poisson(r, r.number("poisson_ratio", p.baseMaterial.poisson));
+            m.density = r.number("density", p.baseMaterial.density);
+            if (m.density < 0) r.fail("density", "must be >= 0");
+        } else {
+            m.conductivity = positive(r, "conductivity", r.number("conductivity", p.baseMaterial.conductivity));
+            m.density = positive(r, "density", r.number("density", p.baseMaterial.density));
+            m.specificHeat = positive(r, "specific_heat", r.number("specific_heat", p.baseMaterial.specificHeat));
+        }
         p.materials.push_back(m);
     }
 
     // ---- initial condition ------------------------------------------------
-    SectionReader init = reader("initial");
-    if (!init.exists()) throw std::runtime_error(cfg.path + ": missing [initial] section");
-    p.initial = init.exprRequired("temperature", sp.c_str());
+    if (!elastic) {
+        SectionReader init = reader("initial");
+        if (!init.exists()) throw std::runtime_error(cfg.path + ": missing [initial] section");
+        p.initial = init.exprRequired("temperature", sp.c_str());
+    }
 
     // ---- boundary conditions ----------------------------------------------
     for (const ConfigSection* s : cfg.sectionsWithPrefix("boundary")) {
@@ -326,6 +417,41 @@ ProblemDef parseProblem(const Config& cfg) {
         }
         b.where = r.expr("where", "", sp.c_str());
         const std::string type = toLower(r.strRequired("type"));
+        if (elastic) {
+            auto vector3 = [&](const char* key, const char* allowed) {
+                std::vector<Expr> v = r.exprList(key, allowed);
+                if (v.size() != 3) r.fail(key, std::string("expected ") + key + " = x, y, z components");
+                for (int a = 0; a < 3; ++a) b.vec[a] = v[a];
+            };
+            if (type == "fixed" || type == "clamped") {
+                b.support = SupportType::Fixed;
+            } else if (type == "displacement" || type == "support") {
+                b.support = SupportType::Displacement;
+                const char* keys[3] = {"ux", "uy", "uz"};
+                for (int a = 0; a < 3; ++a) b.u[a] = r.expr(keys[a], "", spt.c_str());
+                if (!b.u[0].valid() && !b.u[1].valid() && !b.u[2].valid())
+                    r.fail("type", "a displacement boundary needs at least one of ux, uy, uz (e.g. uz = 0 for a roller)");
+            } else if (type == "pressure") {
+                b.support = SupportType::Pressure;
+                b.pressure = r.exprRequired("pressure", spt.c_str());
+            } else if (type == "traction") {
+                b.support = SupportType::Traction;
+                vector3("traction", spt.c_str());
+            } else if (type == "force") {
+                b.support = SupportType::Force;
+                vector3("force", "t");
+            } else if (type == "free") {
+                b.support = SupportType::Free;
+            } else {
+                r.fail("type", "expected fixed, displacement, pressure, traction, force or free");
+            }
+            if (b.support == SupportType::Fixed || b.support == SupportType::Displacement)
+                b.nodes = r.expr("nodes", "", sp.c_str());
+            else if (r.has("nodes"))
+                r.fail("nodes", "only supports (fixed, displacement) can be narrowed to nodes");
+            p.boundaries.push_back(b);
+            continue;
+        }
         if (type == "dirichlet" || type == "temperature" || type == "fixed") {
             b.type = BcType::Dirichlet;
             b.temperature = r.exprRequired("temperature", sp.c_str());
@@ -376,47 +502,72 @@ ProblemDef parseProblem(const Config& cfg) {
         if (p.faceCount != 1 && p.faceCount != 2) faces.fail("count", "must be 1 or 2");
     }
 
+    // ---- gravity (elasticity) -----------------------------------------------
+    SectionReader grav = reader("gravity");
+    if (grav.exists()) {
+        std::vector<Expr> g = grav.exprList("acceleration", "t");
+        if (g.size() != 3) grav.fail("acceleration", "expected acceleration = gx, gy, gz [m/s^2], e.g. 0, 0, -9.81");
+        p.hasGravity = true;
+        for (int a = 0; a < 3; ++a) p.gravity[a] = g[a];
+        if (!(p.baseMaterial.density > 0))
+            mat.fail("density", "gravity needs the density of the material (kg/m^3)");
+    }
+
     // ---- verification -----------------------------------------------------
     SectionReader ver = reader("verify");
-    if (ver.has("exact")) {
+    if (elastic) {
+        const char* keys[3] = {"ux", "uy", "uz"};
+        for (int a = 0; a < 3; ++a) {
+            p.exactU[a] = ver.expr(keys[a], "", spt.c_str());
+            if (p.exactU[a].valid()) p.hasExact = true;
+        }
+    } else if (ver.has("exact")) {
         p.hasExact = true;
         p.exact = ver.expr("exact", "", spt.c_str());
     }
 
     // ---- time integration -------------------------------------------------
     SectionReader tm = reader("time");
-    if (!tm.exists()) throw std::runtime_error(cfg.path + ": missing [time] section");
-    p.time.end = positive(tm, "end", tm.numberRequired("end"));
-    if (toLower(tm.str("dt", "auto")) == "auto") {
-        p.time.dt = 0.0;
+    if (elastic) {
+        // Every step is a static equilibrium under the loads at time t, so t can
+        // ramp a load up or move it; without [time] there is a single step.
+        p.time.end = positive(tm, "end", tm.number("end", 1.0));
+        p.time.dt = positive(tm, "dt", tm.number("dt", p.time.end));
+        p.time.scheme = "static";
     } else {
-        p.time.dt = positive(tm, "dt", tm.number("dt", 0.0));
+        if (!tm.exists()) throw std::runtime_error(cfg.path + ": missing [time] section");
+        p.time.end = positive(tm, "end", tm.numberRequired("end"));
+        if (toLower(tm.str("dt", "auto")) == "auto") {
+            p.time.dt = 0.0;
+        } else {
+            p.time.dt = positive(tm, "dt", tm.number("dt", 0.0));
+        }
+        p.time.scheme = toLower(tm.str("scheme", "backward_euler"));
+        if (p.time.scheme == "explicit" || p.time.scheme == "forward_euler") {
+            p.time.scheme = "explicit";
+            p.time.theta = 0.0;
+        } else if (p.time.scheme == "backward_euler" || p.time.scheme == "implicit") {
+            p.time.scheme = "backward_euler";
+            p.time.theta = 1.0;
+        } else if (p.time.scheme == "crank_nicolson" || p.time.scheme == "cn") {
+            p.time.scheme = "crank_nicolson";
+            p.time.theta = 0.5;
+        } else if (p.time.scheme == "theta") {
+            p.time.theta = tm.numberRequired("theta");
+            if (p.time.theta < 0 || p.time.theta > 1) tm.fail("theta", "must be in [0, 1]");
+        } else {
+            tm.fail("scheme", "expected explicit, backward_euler, crank_nicolson or theta");
+        }
+        p.time.mass = toLower(tm.str("mass", "auto"));
+        if (p.time.mass != "auto" && p.time.mass != "consistent" && p.time.mass != "lumped")
+            tm.fail("mass", "expected auto, consistent or lumped");
     }
-    p.time.scheme = toLower(tm.str("scheme", "backward_euler"));
-    if (p.time.scheme == "explicit" || p.time.scheme == "forward_euler") {
-        p.time.scheme = "explicit";
-        p.time.theta = 0.0;
-    } else if (p.time.scheme == "backward_euler" || p.time.scheme == "implicit") {
-        p.time.scheme = "backward_euler";
-        p.time.theta = 1.0;
-    } else if (p.time.scheme == "crank_nicolson" || p.time.scheme == "cn") {
-        p.time.scheme = "crank_nicolson";
-        p.time.theta = 0.5;
-    } else if (p.time.scheme == "theta") {
-        p.time.theta = tm.numberRequired("theta");
-        if (p.time.theta < 0 || p.time.theta > 1) tm.fail("theta", "must be in [0, 1]");
-    } else {
-        tm.fail("scheme", "expected explicit, backward_euler, crank_nicolson or theta");
-    }
-    p.time.mass = toLower(tm.str("mass", "auto"));
-    if (p.time.mass != "auto" && p.time.mass != "consistent" && p.time.mass != "lumped")
-        tm.fail("mass", "expected auto, consistent or lumped");
 
     // ---- linear solver ----------------------------------------------------
     SectionReader sv = reader("solver");
-    p.solver.tolerance = sv.number("tolerance", 1e-6);
+    p.solver.tolerance = sv.number("tolerance", elastic ? 1e-8 : 1e-6);
     if (!(p.solver.tolerance > 0 && p.solver.tolerance < 1)) sv.fail("tolerance", "must be in (0, 1)");
-    p.solver.maxIterations = sv.integer("max_iterations", 1000);
+    p.solver.maxIterations = sv.integer("max_iterations", elastic ? 500 : 1000);
     if (p.solver.maxIterations < 1) sv.fail("max_iterations", "must be >= 1");
 
     // ---- live view ----------------------------------------------------------
@@ -436,7 +587,7 @@ ProblemDef parseProblem(const Config& cfg) {
         p.view.rangeMin = rv[0];
         p.view.rangeMax = rv[1];
     }
-    const std::string cmap = toLower(vw.str("colormap", "inferno"));
+    const std::string cmap = toLower(vw.str("colormap", elastic ? "turbo" : "inferno"));
     p.view.colormap = -1;
     for (int i = 0; i < 4; ++i)
         if (cmap == kColormaps[i]) p.view.colormap = i;
@@ -444,9 +595,25 @@ ProblemDef parseProblem(const Config& cfg) {
     p.view.contours = vw.integer("contours", 10);
     if (p.view.contours < 0 || p.view.contours > 200) vw.fail("contours", "must be in [0, 200]");
     p.view.mesh = vw.boolean("mesh", false);
-    p.view.unit = vw.str("unit", p.view.unit);
+    if (elastic) {
+        // The colour bar unit follows the field (mm or MPa).
+        p.view.field = toLower(vw.str("field", "von_mises"));
+        if (std::find(kElasticFields.begin(), kElasticFields.end(), p.view.field) == kElasticFields.end()) {
+            std::string list;
+            for (const std::string& f : kElasticFields) list += (list.empty() ? "" : ", ") + f;
+            vw.fail("field", "expected one of " + list);
+        }
+        if (toLower(vw.str("scale", "auto")) == "auto") {
+            p.view.scale = 0.0;
+        } else {
+            p.view.scale = vw.number("scale", 0.0);
+            if (p.view.scale < 0) vw.fail("scale", "must be auto or >= 0 (0 = auto, 1 = true scale)");
+        }
+    } else {
+        p.view.unit = vw.str("unit", p.view.unit);
+    }
     if (dim == 3) {
-        const std::string mode = toLower(vw.str("mode", "octant"));
+        const std::string mode = toLower(vw.str("mode", elastic ? "surface" : "octant"));
         p.view.mode = -1;
         for (int i = 0; i < 4; ++i)
             if (mode == kViewModes[i]) p.view.mode = i;
@@ -470,7 +637,7 @@ ProblemDef parseProblem(const Config& cfg) {
     SectionReader out = reader("output");
     p.output.directory = out.str("directory", "output/" + stem);
     if (toLower(out.str("interval", "auto")) == "auto") {
-        p.output.interval = p.time.end / 120.0;
+        p.output.interval = elastic ? p.time.dt : p.time.end / 120.0;
     } else {
         p.output.interval = positive(out, "interval", out.number("interval", 0.0));
     }

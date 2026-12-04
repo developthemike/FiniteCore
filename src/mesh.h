@@ -38,6 +38,9 @@ struct Mesh {
     // Unique edges for the wireframe: every element edge in 2D, the edges of
     // the boundary triangles in 3D. Pairs of node indices.
     std::vector<uint32_t> wireframeEdges() const;
+    // 3D: edges of the boundary where the surface folds by more than
+    // `angleDegrees` (the silhouette-defining edges of a shape). Pairs of node indices.
+    std::vector<uint32_t> featureEdges(double angleDegrees = 30.0) const;
     // Boundary facets as a flat index list (2 per edge in 2D, 3 per triangle in 3D).
     std::vector<uint32_t> boundaryIndices() const;
 };
@@ -80,5 +83,30 @@ struct TubeSpec {
     int cellsAlong = 64, cellsAcross = 12;
 };
 Mesh makeTubeMesh(const TubeSpec& spec);
+
+// A straight I-beam along x: two flanges joined by a web (a doubly symmetric
+// I-section without root fillets). The section lies in the y-z plane centred
+// on (origin y, origin z), the beam runs from origin x to origin x + length,
+// and z is up. The section is cut by a grid whose lines follow the faces of
+// the flanges and the web, the grid is extruded along x, and every cell is
+// split into six tetrahedra (Kuhn) exactly like the box mesh, so the mesh is
+// conforming. Nodes are numbered section by section along x.
+//
+// The cell size in the section is width / cellsAcross; every plate gets at
+// least cellsThrough cells through its thickness.
+//
+// Sides: start (x min), end (x max), top (top face of the top flange), bottom
+// (bottom face of the bottom flange) and surface (all other faces: the flange
+// tips, the inner faces of the flanges and both faces of the web).
+struct IBeamSpec {
+    double origin[3] = {0, 0, 0};  // centroid of the start section
+    double length = 1.0;           // along x [m]
+    double height = 0.3;           // overall depth h (z) [m]
+    double width = 0.15;           // flange width b (y) [m]
+    double web = 0.0071;           // web thickness [m]
+    double flange = 0.0107;        // flange thickness [m]
+    int cellsAlong = 100, cellsAcross = 8, cellsThrough = 1;
+};
+Mesh makeIBeamMesh(const IBeamSpec& spec);
 
 }  // namespace fc

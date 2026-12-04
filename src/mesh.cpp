@@ -2,9 +2,38 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <stdexcept>
 
 namespace fc {
+
+namespace {
+
+// Kuhn subdivision of the unit cube: one tetrahedron per permutation of the
+// axes, following the path (0,0,0) -> +e_p0 -> +e_p1 -> (1,1,1). All six
+// share the cube diagonal, and every cube face is cut along its (low, low)-
+// (high, high) diagonal, so neighbouring cubes match. corner[p][v] is the
+// offset of vertex v of tetrahedron p; vertices are ordered for a positive volume.
+void kuhnCorners(int corner[6][4][3]) {
+    static const int perms[6][3] = {{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}};
+    for (int p = 0; p < 6; ++p) {
+        int c[3] = {0, 0, 0};
+        for (int a = 0; a < 3; ++a) corner[p][0][a] = 0;
+        for (int s = 0; s < 3; ++s) {
+            c[perms[p][s]] = 1;
+            for (int a = 0; a < 3; ++a) corner[p][s + 1][a] = c[a];
+        }
+        // Orientation: det[c1, c2, c3] (c0 = origin); make it positive.
+        const int(&v)[4][3] = corner[p];
+        const int det = v[1][0] * (v[2][1] * v[3][2] - v[2][2] * v[3][1]) -
+                        v[1][1] * (v[2][0] * v[3][2] - v[2][2] * v[3][0]) +
+                        v[1][2] * (v[2][0] * v[3][1] - v[2][1] * v[3][0]);
+        if (det < 0)
+            for (int a = 0; a < 3; ++a) std::swap(corner[p][1][a], corner[p][2][a]);
+    }
+}
+
+}  // namespace
 
 int Mesh::sideIndex(const std::string& name) const {
     for (size_t i = 0; i < sideNames.size(); ++i)
@@ -55,6 +84,52 @@ std::vector<uint32_t> Mesh::boundaryIndices() const {
     out.reserve(boundary.size() * dim);
     for (const Face& f : boundary)
         for (int k = 0; k < dim; ++k) out.push_back(f.n[k]);
+    return out;
+}
+
+std::vector<uint32_t> Mesh::featureEdges(double angleDegrees) const {
+    std::vector<uint32_t> out;
+    if (dim != 3) return out;
+    // Every boundary edge with the (unit) normal of each of its two triangles.
+    // Facet orientations are not consistent across sides, so the fold is
+    // measured between the planes: |n1 . n2| < cos(angle).
+    struct EdgeFace {
+        uint64_t key;
+        float n[3];
+    };
+    std::vector<EdgeFace> list;
+    list.reserve(boundary.size() * 3);
+    for (const Face& f : boundary) {
+        const double ax = x[f.n[1]] - x[f.n[0]], ay = y[f.n[1]] - y[f.n[0]], az = z[f.n[1]] - z[f.n[0]];
+        const double bx = x[f.n[2]] - x[f.n[0]], by = y[f.n[2]] - y[f.n[0]], bz = z[f.n[2]] - z[f.n[0]];
+        double n[3] = {ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx};
+        const double len = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+        if (!(len > 0)) continue;
+        for (int k = 0; k < 3; ++k) {
+            uint32_t a = f.n[k], b = f.n[(k + 1) % 3];
+            if (a > b) std::swap(a, b);
+            const float unit[3] = {static_cast<float>(n[0] / len), static_cast<float>(n[1] / len),
+                                   static_cast<float>(n[2] / len)};
+            list.push_back({(static_cast<uint64_t>(a) << 32) | b, {unit[0], unit[1], unit[2]}});
+        }
+    }
+    std::sort(list.begin(), list.end(), [](const EdgeFace& p, const EdgeFace& q) { return p.key < q.key; });
+    const double limit = std::cos(angleDegrees * 3.14159265358979323846 / 180.0);
+    for (size_t i = 0; i < list.size();) {
+        size_t j = i + 1;
+        while (j < list.size() && list[j].key == list[i].key) ++j;
+        bool feature = (j - i) != 2;  // an open edge or a non-manifold one
+        if (!feature) {
+            const float* p = list[i].n;
+            const float* q = list[i + 1].n;
+            feature = std::fabs(p[0] * q[0] + p[1] * q[1] + p[2] * q[2]) < limit;
+        }
+        if (feature) {
+            out.push_back(static_cast<uint32_t>(list[i].key >> 32));
+            out.push_back(static_cast<uint32_t>(list[i].key & 0xffffffffu));
+        }
+        i = j;
+    }
     return out;
 }
 
@@ -141,27 +216,9 @@ Mesh makeBoxMesh(double x0, double y0, double z0, double sx, double sy, double s
                 m.z[n] = (k == nz) ? z0 + sz : z0 + sz * k / nz;
             }
 
-    // Kuhn subdivision: one tetrahedron per permutation of the axes, following
-    // the path (0,0,0) -> +e_p0 -> +e_p1 -> (1,1,1). All six share the cube
-    // diagonal, and every cube face is cut along its (low, low)-(high, high)
-    // diagonal, so neighbouring cubes match.
-    static const int perms[6][3] = {{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}};
+    // Kuhn subdivision (see kuhnCorners): conforming without alternating orientations.
     int corner[6][4][3];
-    for (int p = 0; p < 6; ++p) {
-        int c[3] = {0, 0, 0};
-        for (int a = 0; a < 3; ++a) corner[p][0][a] = 0;
-        for (int s = 0; s < 3; ++s) {
-            c[perms[p][s]] = 1;
-            for (int a = 0; a < 3; ++a) corner[p][s + 1][a] = c[a];
-        }
-        // Orientation: det[c1, c2, c3] (c0 = origin); make it positive.
-        const int(&v)[4][3] = corner[p];
-        const int det = v[1][0] * (v[2][1] * v[3][2] - v[2][2] * v[3][1]) -
-                        v[1][1] * (v[2][0] * v[3][2] - v[2][2] * v[3][0]) +
-                        v[1][2] * (v[2][0] * v[3][1] - v[2][1] * v[3][0]);
-        if (det < 0)
-            for (int a = 0; a < 3; ++a) std::swap(corner[p][1][a], corner[p][2][a]);
-    }
+    kuhnCorners(corner);
     m.cells.reserve(static_cast<size_t>(nx) * ny * nz * 24);
     for (int k = 0; k < nz; ++k)
         for (int j = 0; j < ny; ++j)
@@ -376,6 +433,120 @@ Mesh makeTubeMesh(const TubeSpec& t) {
                                  " through the wall x " + std::to_string(aroundCells) + " around"
                            : "tube " + std::to_string(t.cellsAlong) + " x " + std::to_string(t.cellsAcross) + " x " +
                                  std::to_string(t.cellsAcross) + " cells";
+    return m;
+}
+
+Mesh makeIBeamMesh(const IBeamSpec& s) {
+    const double L = s.length, h = s.height, b = s.width, tw = s.web, tf = s.flange;
+    if (!(L > 0) || !(h > 0) || !(b > 0) || !(tw > 0) || !(tf > 0))
+        throw std::runtime_error("ibeam: length, height, width, web and flange must be > 0");
+    if (!(tw < b)) throw std::runtime_error("ibeam: the web must be thinner than the flange width");
+    if (!(2.0 * tf < h)) throw std::runtime_error("ibeam: the two flanges must be thinner than the height");
+    if (s.cellsAlong < 1 || s.cellsAcross < 1 || s.cellsThrough < 1)
+        throw std::runtime_error("ibeam: cell counts must be >= 1");
+
+    // Grid lines across (y) and up (z), on every face of the flanges and the web.
+    const double cell = b / s.cellsAcross;
+    auto count = [cell](double len, int minimum) {
+        return std::max(minimum, static_cast<int>(std::lround(len / cell)));
+    };
+    auto segment = [](std::vector<double>& v, double a, double c, int n) {
+        for (int k = v.empty() ? 0 : 1; k <= n; ++k) v.push_back(k == n ? c : a + (c - a) * k / n);
+    };
+    const double hw = h - 2.0 * tf, out = 0.5 * (b - tw);
+    const int nOut = count(out, 1), nWeb = count(tw, s.cellsThrough), nFl = count(tf, s.cellsThrough),
+              nH = count(hw, 1);
+    std::vector<double> ys, zs;
+    segment(ys, -0.5 * b, -0.5 * tw, nOut);
+    segment(ys, -0.5 * tw, 0.5 * tw, nWeb);
+    segment(ys, 0.5 * tw, 0.5 * b, nOut);
+    segment(zs, -0.5 * h, -0.5 * h + tf, nFl);
+    segment(zs, -0.5 * h + tf, 0.5 * h - tf, nH);
+    segment(zs, 0.5 * h - tf, 0.5 * h, nFl);
+    const int ny = static_cast<int>(ys.size()) - 1, nz = static_cast<int>(zs.size()) - 1, nx = s.cellsAlong;
+    // Section cell (j, k) belongs to the beam if its centre lies in a flange or the web.
+    auto solid = [&](int j, int k) {
+        if (j < 0 || k < 0 || j >= ny || k >= nz) return false;
+        const double yc = 0.5 * (ys[j] + ys[j + 1]), zc = 0.5 * (zs[k] + zs[k + 1]);
+        return std::fabs(zc) > 0.5 * h - tf || std::fabs(yc) < 0.5 * tw;
+    };
+    std::vector<int> sec(static_cast<size_t>(ny + 1) * (nz + 1), -1);  // section node -> index in a plane
+    int perPlane = 0;
+    for (int k = 0; k <= nz; ++k)
+        for (int j = 0; j <= ny; ++j)
+            if (solid(j, k) || solid(j - 1, k) || solid(j, k - 1) || solid(j - 1, k - 1))
+                sec[static_cast<size_t>(k) * (ny + 1) + j] = perPlane++;
+    const uint64_t nodes = static_cast<uint64_t>(nx + 1) * perPlane;
+    if (nodes > 20'000'000ull) throw std::runtime_error("ibeam: too many nodes");
+
+    Mesh m;
+    m.dim = 3;
+    m.x.reserve(nodes);
+    m.y.reserve(nodes);
+    m.z.reserve(nodes);
+    for (int i = 0; i <= nx; ++i)
+        for (int k = 0; k <= nz; ++k)
+            for (int j = 0; j <= ny; ++j) {
+                if (sec[static_cast<size_t>(k) * (ny + 1) + j] < 0) continue;
+                m.x.push_back(s.origin[0] + (i == nx ? L : L * i / nx));
+                m.y.push_back(s.origin[1] + ys[j]);
+                m.z.push_back(s.origin[2] + zs[k]);
+            }
+    auto id = [&](int i, int j, int k) {
+        return static_cast<uint32_t>(static_cast<uint64_t>(i) * perPlane + sec[static_cast<size_t>(k) * (ny + 1) + j]);
+    };
+
+    int corner[6][4][3];
+    kuhnCorners(corner);
+    for (int i = 0; i < nx; ++i)
+        for (int k = 0; k < nz; ++k)
+            for (int j = 0; j < ny; ++j) {
+                if (!solid(j, k)) continue;
+                for (int p = 0; p < 6; ++p)
+                    for (int v = 0; v < 4; ++v)
+                        m.cells.push_back(id(i + corner[p][v][0], j + corner[p][v][1], k + corner[p][v][2]));
+            }
+
+    // Boundary: every cell face without a solid neighbour, as two triangles
+    // cut along the same (low, low)-(high, high) diagonal as the tetrahedra.
+    enum Side { Start, End, Top, Bottom, Surface };
+    auto quad = [&m](uint32_t c00, uint32_t c10, uint32_t c01, uint32_t c11, int side) {
+        m.boundary.push_back({{c00, c10, c11}, side});
+        m.boundary.push_back({{c00, c11, c01}, side});
+    };
+    for (int k = 0; k < nz; ++k)
+        for (int j = 0; j < ny; ++j) {
+            if (!solid(j, k)) continue;
+            quad(id(0, j, k), id(0, j + 1, k), id(0, j, k + 1), id(0, j + 1, k + 1), Start);
+            quad(id(nx, j, k), id(nx, j + 1, k), id(nx, j, k + 1), id(nx, j + 1, k + 1), End);
+        }
+    for (int i = 0; i < nx; ++i)
+        for (int k = 0; k < nz; ++k)
+            for (int j = 0; j < ny; ++j) {
+                if (!solid(j, k)) continue;
+                if (!solid(j - 1, k)) quad(id(i, j, k), id(i + 1, j, k), id(i, j, k + 1), id(i + 1, j, k + 1), Surface);
+                if (!solid(j + 1, k))
+                    quad(id(i, j + 1, k), id(i + 1, j + 1, k), id(i, j + 1, k + 1), id(i + 1, j + 1, k + 1), Surface);
+                if (!solid(j, k - 1))
+                    quad(id(i, j, k), id(i + 1, j, k), id(i, j + 1, k), id(i + 1, j + 1, k), k == 0 ? Bottom : Surface);
+                if (!solid(j, k + 1))
+                    quad(id(i, j, k + 1), id(i + 1, j, k + 1), id(i, j + 1, k + 1), id(i + 1, j + 1, k + 1),
+                         k + 1 == nz ? Top : Surface);
+            }
+
+    m.sideNames = {"start", "end", "top", "bottom", "surface"};
+    m.sideAliases = {{"left", Start}, {"right", End}, {"xmin", Start}, {"xmax", End}, {"zmax", Top}, {"zmin", Bottom}};
+    m.xmin = s.origin[0];
+    m.xmax = s.origin[0] + L;
+    m.ymin = s.origin[1] - 0.5 * b;
+    m.ymax = s.origin[1] + 0.5 * b;
+    m.zmin = s.origin[2] - 0.5 * h;
+    m.zmax = s.origin[2] + 0.5 * h;
+    m.boxShaped = false;
+    char buf[192];
+    std::snprintf(buf, sizeof(buf), "I-beam %g x %g mm (web %g, flange %g mm), %g m: %d cells along x, %d in the section",
+                  1e3 * h, 1e3 * b, 1e3 * tw, 1e3 * tf, L, nx, static_cast<int>(m.cells.size() / 24 / nx));
+    m.description = buf;
     return m;
 }
 

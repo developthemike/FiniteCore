@@ -297,7 +297,7 @@ void GifWriter::quantize(const uint8_t* rgba, std::vector<uint8_t>& idx) {
         if (!isReserved[i]) idx[i] = binIndex_[binOf(rgba + 4 * i)];
 }
 
-void GifWriter::addFrame(const uint8_t* rgba) {
+void GifWriter::addFrame(const uint8_t* rgba, int delayCs) {
     if (!file_) return;
     std::vector<uint8_t> idx;
     quantize(rgba, idx);
@@ -306,7 +306,7 @@ void GifWriter::addFrame(const uint8_t* rgba) {
     std::fputc(0xF9, file_);
     std::fputc(0x04, file_);
     std::fputc(0x04, file_);  // disposal: do not dispose
-    put16le(file_, delayCs_);
+    put16le(file_, delayCs > 0 ? delayCs : delayCs_);
     std::fputc(0, file_);
     std::fputc(0, file_);
     // Image descriptor (full frame) with a local 256-entry colour table

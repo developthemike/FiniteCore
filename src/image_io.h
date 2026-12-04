@@ -25,7 +25,8 @@ public:
     GifWriter& operator=(const GifWriter&) = delete;
 
     bool open(const std::string& path, int width, int height, double fps, const std::vector<Color>& reserved = {});
-    void addFrame(const uint8_t* rgba);
+    // delayCs: how long this frame stays, in 1/100 s (default: from the fps).
+    void addFrame(const uint8_t* rgba, int delayCs = 0);
     void close();
     bool isOpen() const { return file_ != nullptr; }
     int frames() const { return frames_; }

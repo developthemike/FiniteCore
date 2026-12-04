@@ -71,6 +71,8 @@ public:
     Expr exprRequired(const std::string& key, const char* allowed) const;
     // Comma-separated list of constant expressions.
     std::vector<double> numbers(const std::string& key) const;
+    // Comma-separated list of expressions with the `allowed` variables (empty if the key is missing).
+    std::vector<Expr> exprList(const std::string& key, const char* allowed) const;
 
     [[noreturn]] void fail(const std::string& key, const std::string& msg) const;
     std::string where(const std::string& key) const;
