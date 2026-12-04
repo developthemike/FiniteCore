@@ -44,7 +44,8 @@ struct TextPC {
 struct DrawPC {  // matches `Draw` in scene.glsl
     float color[4];
     int32_t kind;
-    int32_t pad[3];
+    int32_t deform;  // 1: the vertex index is a mesh node, draw it displaced
+    int32_t pad[2];
 };
 struct SceneUBO {  // matches `Scene` in scene.glsl (std140)
     float viewProj[16];
@@ -52,6 +53,7 @@ struct SceneUBO {  // matches `Scene` in scene.glsl (std140)
     int32_t mode[4];
     float range[4];
     int32_t style[4];
+    float deform[4];  // x: displacement scale
 };
 
 uint32_t packColor(int r, int g, int b, int a = 255) {
@@ -134,8 +136,14 @@ void normalize3(double* v) {
 
 }  // namespace
 
-Renderer::Renderer(VulkanContext& ctx, const Mesh& mesh, VkBuffer temperature)
-    : ctx_(ctx), mesh_(mesh), temperature_(temperature) {
+Renderer::Renderer(VulkanContext& ctx, const Mesh& mesh, VkBuffer field, VkBuffer displacement)
+    : ctx_(ctx), mesh_(mesh), field_(field), displacement_(displacement) {
+    viewLo_[0] = mesh.xmin;
+    viewLo_[1] = mesh.ymin;
+    viewLo_[2] = mesh.zmin;
+    viewHi_[0] = mesh.xmax;
+    viewHi_[1] = mesh.ymax;
+    viewHi_[2] = mesh.zmax;
     const VkSampleCountFlags counts =
         ctx_.properties.limits.framebufferColorSampleCounts & ctx_.properties.limits.framebufferDepthSampleCounts;
     samples_ = (counts & VK_SAMPLE_COUNT_4_BIT) ? VK_SAMPLE_COUNT_4_BIT : VK_SAMPLE_COUNT_1_BIT;
@@ -170,6 +178,7 @@ Renderer::Renderer(VulkanContext& ctx, const Mesh& mesh, VkBuffer temperature)
         indexBuffer(mesh.boundaryIndices(), outlineIndices_, outlineIndexCount_);
     } else {
         indexBuffer(mesh.boundaryIndices(), surfaceIndices_, surfaceIndexCount_);
+        if (displacement_) indexBuffer(mesh.featureEdges(), featureIndices_, featureIndexCount_);
         const float x0 = float(mesh.xmin), x1 = float(mesh.xmax), y0 = float(mesh.ymin), y1 = float(mesh.ymax),
                     z0 = float(mesh.zmin), z1 = float(mesh.zmax);
         const float box[24][3] = {{x0, y0, z0}, {x1, y0, z0}, {x1, y0, z0}, {x1, y1, z0}, {x1, y1, z0}, {x0, y1, z0},
@@ -205,16 +214,17 @@ Renderer::Renderer(VulkanContext& ctx, const Mesh& mesh, VkBuffer temperature)
     VK_CHECK(vkCreateDescriptorSetLayout(ctx_.device, &lci, nullptr, &textSetLayout_));
 
     const VkShaderStageFlags vf = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
-    VkDescriptorSetLayoutBinding sceneBindings[3] = {
+    VkDescriptorSetLayoutBinding sceneBindings[4] = {
         {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, vf, nullptr},
         {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, vf, nullptr},
-        {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, vf, nullptr}};
+        {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, vf, nullptr},
+        {3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, vf, nullptr}};
     VkDescriptorSetLayoutCreateInfo sci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    sci.bindingCount = 3;
+    sci.bindingCount = 4;
     sci.pBindings = sceneBindings;
     VK_CHECK(vkCreateDescriptorSetLayout(ctx_.device, &sci, nullptr, &sceneSetLayout_));
 
-    VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3}, {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1}};
+    VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4}, {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1}};
     VkDescriptorPoolCreateInfo pci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pci.maxSets = 2;
     pci.poolSizeCount = 2;
@@ -229,12 +239,14 @@ Renderer::Renderer(VulkanContext& ctx, const Mesh& mesh, VkBuffer temperature)
     VK_CHECK(vkAllocateDescriptorSets(ctx_.device, &ai, sets));
     textSet_ = sets[0];
     sceneSet_ = sets[1];
-    VkDescriptorBufferInfo infos[4] = {{font_.buffer, 0, VK_WHOLE_SIZE},
+    // Without a displacement buffer the positions stand in (scaled by 0).
+    VkDescriptorBufferInfo infos[5] = {{font_.buffer, 0, VK_WHOLE_SIZE},
                                        {sceneUbo_.buffer, 0, VK_WHOLE_SIZE},
                                        {positions_.buffer, 0, VK_WHOLE_SIZE},
-                                       {temperature_, 0, VK_WHOLE_SIZE}};
-    VkWriteDescriptorSet writes[4];
-    for (int i = 0; i < 4; ++i) {
+                                       {field_, 0, VK_WHOLE_SIZE},
+                                       {displacement_ ? displacement_ : positions_.buffer, 0, VK_WHOLE_SIZE}};
+    VkWriteDescriptorSet writes[5];
+    for (int i = 0; i < 5; ++i) {
         writes[i] = VkWriteDescriptorSet{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
         writes[i].dstSet = i == 0 ? textSet_ : sceneSet_;
         writes[i].dstBinding = i == 0 ? 0 : static_cast<uint32_t>(i - 1);
@@ -242,7 +254,7 @@ Renderer::Renderer(VulkanContext& ctx, const Mesh& mesh, VkBuffer temperature)
         writes[i].descriptorType = i == 1 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         writes[i].pBufferInfo = &infos[i];
     }
-    vkUpdateDescriptorSets(ctx_.device, 4, writes, 0, nullptr);
+    vkUpdateDescriptorSets(ctx_.device, 5, writes, 0, nullptr);
 
     // ---- pipeline layouts -----------------------------------------------------------------
     VkPushConstantRange pcRange{vf, 0, 32};
@@ -306,8 +318,8 @@ Renderer::~Renderer() {
     vkDestroyDescriptorPool(ctx_.device, pool_, nullptr);
     vkDestroyDescriptorSetLayout(ctx_.device, textSetLayout_, nullptr);
     vkDestroyDescriptorSetLayout(ctx_.device, sceneSetLayout_, nullptr);
-    for (Buffer* b : {&positions_, &cellIndices_, &surfaceIndices_, &edgeIndices_, &outlineIndices_, &boxLines_, &font_,
-                      &barPos_, &barT_, &lines_, &text_, &sceneUbo_, &cutLines_})
+    for (Buffer* b : {&positions_, &cellIndices_, &surfaceIndices_, &edgeIndices_, &outlineIndices_, &featureIndices_,
+                      &boxLines_, &font_, &barPos_, &barT_, &lines_, &text_, &sceneUbo_, &cutLines_})
         ctx_.destroy(*b);
     for (Slice& s : slices_) {
         ctx_.destroy(s.buffer);
@@ -473,9 +485,9 @@ Renderer::Layout Renderer::computeLayout(uint32_t width, uint32_t height) const 
 
 Renderer::Camera Renderer::computeCamera(const Layout& L, const View3D& v) const {
     Camera cam{};
-    const double center[3] = {0.5 * (mesh_.xmin + mesh_.xmax), 0.5 * (mesh_.ymin + mesh_.ymax),
-                              0.5 * (mesh_.zmin + mesh_.zmax)};
-    const double ext[3] = {mesh_.xmax - mesh_.xmin, mesh_.ymax - mesh_.ymin, mesh_.zmax - mesh_.zmin};
+    const double center[3] = {0.5 * (viewLo_[0] + viewHi_[0]), 0.5 * (viewLo_[1] + viewHi_[1]),
+                              0.5 * (viewLo_[2] + viewHi_[2])};
+    const double ext[3] = {viewHi_[0] - viewLo_[0], viewHi_[1] - viewLo_[1], viewHi_[2] - viewLo_[2]};
     const double R = 0.5 * std::sqrt(ext[0] * ext[0] + ext[1] * ext[1] + ext[2] * ext[2]);
     const double aspect = std::max(1.0f, L.plotW) / std::max(1.0f, L.plotH);
     const double tanHalf = std::tan(0.5 * 30.0 * kPi / 180.0);
@@ -573,21 +585,29 @@ void Renderer::buildSlice(int axis, double at, std::vector<SliceVertex>& out) co
 
 void Renderer::ensureSlice(int axis, double at) {
     Slice& s = slices_[axis];
-    if (s.valid && s.at == at) return;
-    buildSlice(axis, at, sliceScratch_);
-    if (sliceScratch_.size() > s.capacity) {
-        ctx_.destroy(s.buffer);  // safe: every submission has completed
-        s.capacity = std::max<size_t>(sliceScratch_.size() * 3 / 2, 1024);
-        s.buffer = ctx_.createBuffer(sizeof(SliceVertex) * s.capacity, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-                                     MemoryKind::Upload);
+    const bool rebuild = !(s.valid && s.at == at);
+    if (rebuild) {
+        buildSlice(axis, at, sliceScratch_);
+        if (sliceScratch_.size() > s.capacity) {
+            ctx_.destroy(s.buffer);  // safe: every submission has completed
+            s.capacity = std::max<size_t>(sliceScratch_.size() * 3 / 2, 1024);
+            s.buffer = ctx_.createBuffer(sizeof(SliceVertex) * s.capacity, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+                                         MemoryKind::Upload);
+        }
+        if (!sliceScratch_.empty())
+            std::memcpy(s.buffer.mapped, sliceScratch_.data(), sizeof(SliceVertex) * sliceScratch_.size());
+        s.count = static_cast<uint32_t>(sliceScratch_.size());
     }
-    if (!sliceScratch_.empty())
-        std::memcpy(s.buffer.mapped, sliceScratch_.data(), sizeof(SliceVertex) * sliceScratch_.size());
-    s.count = static_cast<uint32_t>(sliceScratch_.size());
 
-    // Curved shapes: outline the cut where the plane crosses the boundary triangles.
-    if (!mesh_.boxShaped) {
+    // Curved shapes: outline the cut where the plane crosses the boundary
+    // triangles (in the drawn, possibly deformed, shape).
+    if (!mesh_.boxShaped && (rebuild || s.rimVersion != deformVersion_)) {
         const std::vector<double>& q = axis == 0 ? mesh_.x : axis == 1 ? mesh_.y : mesh_.z;
+        const bool deformed = deformHost_ && deformScale_ != 0.0f;
+        auto pos = [&](uint32_t n, int c) {
+            const double p = c == 0 ? mesh_.x[n] : c == 1 ? mesh_.y[n] : mesh_.z[n];
+            return deformed ? p + static_cast<double>(deformScale_) * deformHost_[3 * static_cast<size_t>(n) + c] : p;
+        };
         std::vector<float> rim;
         for (const Mesh::Face& f : mesh_.boundary) {
             const double d[3] = {q[f.n[0]] - at, q[f.n[1]] - at, q[f.n[2]] - at};
@@ -598,9 +618,7 @@ void Renderer::ensureSlice(int axis, double at) {
                 if ((d[a] >= 0.0) == (d[b] >= 0.0)) continue;
                 const double t = d[a] / (d[a] - d[b]);
                 const uint32_t na = f.n[a], nb = f.n[b];
-                pts[3 * np + 0] = static_cast<float>(mesh_.x[na] + t * (mesh_.x[nb] - mesh_.x[na]));
-                pts[3 * np + 1] = static_cast<float>(mesh_.y[na] + t * (mesh_.y[nb] - mesh_.y[na]));
-                pts[3 * np + 2] = static_cast<float>(mesh_.z[na] + t * (mesh_.z[nb] - mesh_.z[na]));
+                for (int c = 0; c < 3; ++c) pts[3 * np + c] = static_cast<float>(pos(na, c) + t * (pos(nb, c) - pos(na, c)));
                 ++np;
             }
             if (np == 2) rim.insert(rim.end(), pts, pts + 6);
@@ -614,9 +632,23 @@ void Renderer::ensureSlice(int axis, double at) {
         }
         if (!rim.empty()) std::memcpy(s.rim.mapped, rim.data(), sizeof(float) * rim.size());
         s.rimCount = static_cast<uint32_t>(verts);
+        s.rimVersion = deformVersion_;
     }
     s.at = at;
     s.valid = true;
+}
+
+void Renderer::setDeformation(float scale, const float* host) {
+    deformScale_ = scale;
+    deformHost_ = host;
+    ++deformVersion_;
+}
+
+void Renderer::setViewBounds(const double lo[3], const double hi[3]) {
+    for (int a = 0; a < 3; ++a) {
+        viewLo_[a] = lo[a];
+        viewHi_[a] = hi[a];
+    }
 }
 
 // Edges that make the cut readable: the 12 edges of the removed corner box
@@ -773,7 +805,7 @@ void Renderer::record2D(VkCommandBuffer cmd, const Layout& L, const RenderTarget
     fpc.contours = info.contours;
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, fieldPipeline_);
     vkCmdPushConstants(cmd, pcLayout_, pcStages, 0, sizeof(fpc), &fpc);
-    VkBuffer fieldBuffers[2] = {positions_.buffer, temperature_};
+    VkBuffer fieldBuffers[2] = {positions_.buffer, field_};
     VkDeviceSize offsets[2] = {0, 0};
     vkCmdBindVertexBuffers(cmd, 0, 2, fieldBuffers, offsets);
     vkCmdBindIndexBuffer(cmd, cellIndices_.buffer, 0, VK_INDEX_TYPE_UINT32);
@@ -834,14 +866,28 @@ void Renderer::record3D(VkCommandBuffer cmd, const Layout& L, const FrameInfo& i
 
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, line3dPipeline_);
     if (info.showMesh && edgeIndexCount_ > 0 && v.mode != View3D::Slices) {
-        DrawPC wire{{0.0f, 0.0f, 0.0f, 0.35f}, 0, {0, 0, 0}};
+        DrawPC wire{{0.0f, 0.0f, 0.0f, 0.35f}, 0, 1, {0, 0}};
         vkCmdPushConstants(cmd, sceneLayout_, stages, 0, sizeof(wire), &wire);
         vkCmdBindVertexBuffers(cmd, 0, 1, &positions_.buffer, &zero);
         vkCmdBindIndexBuffer(cmd, edgeIndices_.buffer, 0, VK_INDEX_TYPE_UINT32);
         vkCmdDrawIndexed(cmd, edgeIndexCount_, 1, 0, 0, 0);
     }
-    DrawPC outline{{0.85f, 0.86f, 0.9f, 0.85f}, 4, {0, 0, 0}};
-    if (mesh_.boxShaped) {
+    if (info.outline && featureIndexCount_ > 0) {
+        // The sharp edges of the shape: dark on the drawn (deformed) shape and,
+        // when deformed, faint where the undeformed shape was.
+        vkCmdBindVertexBuffers(cmd, 0, 1, &positions_.buffer, &zero);
+        vkCmdBindIndexBuffer(cmd, featureIndices_.buffer, 0, VK_INDEX_TYPE_UINT32);
+        if (deformScale_ != 0.0f) {
+            DrawPC ghost{{0.85f, 0.86f, 0.9f, 0.35f}, 0, 0, {0, 0}};
+            vkCmdPushConstants(cmd, sceneLayout_, stages, 0, sizeof(ghost), &ghost);
+            vkCmdDrawIndexed(cmd, featureIndexCount_, 1, 0, 0, 0);
+        }
+        DrawPC edges{{0.0f, 0.0f, 0.0f, 0.55f}, 0, 1, {0, 0}};
+        vkCmdPushConstants(cmd, sceneLayout_, stages, 0, sizeof(edges), &edges);
+        vkCmdDrawIndexed(cmd, featureIndexCount_, 1, 0, 0, 0);
+    }
+    DrawPC outline{{0.85f, 0.86f, 0.9f, 0.85f}, 4, 0, {0, 0}};
+    if (mesh_.boxShaped && deformScale_ == 0.0f) {
         // The domain is its bounding box: draw its frame and the edges of the cut.
         vkCmdPushConstants(cmd, sceneLayout_, stages, 0, sizeof(outline), &outline);
         vkCmdBindVertexBuffers(cmd, 0, 1, &boxLines_.buffer, &zero);
@@ -878,8 +924,8 @@ void Renderer::record(VkCommandBuffer cmd, RenderTarget& t, const FrameInfo& inf
         SceneUBO u{};
         std::memcpy(u.viewProj, cam.viewProj, sizeof(u.viewProj));
         double light[3];
-        const double toEye[3] = {cam.eye[0] - 0.5 * (mesh_.xmin + mesh_.xmax), cam.eye[1] - 0.5 * (mesh_.ymin + mesh_.ymax),
-                                 cam.eye[2] - 0.5 * (mesh_.zmin + mesh_.zmax)};
+        const double toEye[3] = {cam.eye[0] - 0.5 * (viewLo_[0] + viewHi_[0]), cam.eye[1] - 0.5 * (viewLo_[1] + viewHi_[1]),
+                                 cam.eye[2] - 0.5 * (viewLo_[2] + viewHi_[2])};
         for (int a = 0; a < 3; ++a) light[a] = toEye[a];
         normalize3(light);
         for (int a = 0; a < 3; ++a) light[a] = 0.8 * light[a] + 0.5 * cam.up[a] - 0.3 * cam.right[a];
@@ -898,6 +944,7 @@ void Renderer::record(VkCommandBuffer cmd, RenderTarget& t, const FrameInfo& inf
         u.range[1] = info.rangeMax;
         u.style[0] = info.colormap;
         u.style[1] = info.contours;
+        u.deform[0] = deformScale_;
         std::memcpy(sceneUbo_.mapped, &u, sizeof(u));
     }
     buildOverlay(L, info, is3d ? &cam : nullptr);

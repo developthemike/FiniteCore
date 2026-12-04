@@ -244,6 +244,29 @@ Expr SectionReader::expr(const std::string& key, const std::string& def, const c
     return ex;
 }
 
+std::vector<Expr> SectionReader::exprList(const std::string& key, const char* allowed) const {
+    const ConfigEntry* e = entry(key);
+    std::vector<Expr> out;
+    if (!e) return out;
+    const std::string a = allowed ? allowed : "";
+    for (const std::string& part : splitTopLevel(e->value)) {
+        if (part.empty()) fail(key, "empty list element");
+        Expr ex;
+        try {
+            ex = Expr::parse(part, constants_);
+        } catch (const std::runtime_error& err) {
+            fail(key, err.what());
+        }
+        const bool used[4] = {ex.usesX(), ex.usesY(), ex.usesZ(), ex.usesT()};
+        for (int v = 0; v < 4; ++v)
+            if (used[v] && a.find("xyzt"[v]) == std::string::npos)
+                fail(key, std::string("variable '") + "xyzt"[v] + "' is not allowed here (allowed: " +
+                              (a.empty() ? std::string("none") : a) + ")");
+        out.push_back(ex);
+    }
+    return out;
+}
+
 Expr SectionReader::exprRequired(const std::string& key, const char* allowed) const {
     if (!has(key)) {
         entry(key);

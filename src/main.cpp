@@ -1,5 +1,6 @@
 // FiniteCore: transient heat conduction with linear finite elements, time-stepped
-// on the GPU with Vulkan compute and animated live with Vulkan graphics.
+// on the GPU with Vulkan compute and animated live with Vulkan graphics - and
+// static linear elasticity (physics = elasticity, see elastic_app.cpp).
 
 #include <algorithm>
 #include <chrono>
@@ -12,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "app.h"
 #include "config.h"
 #include "cpu_solver.h"
 #include "fem.h"
@@ -32,20 +34,6 @@ namespace {
 using Clock = std::chrono::steady_clock;
 double since(Clock::time_point t) { return std::chrono::duration<double>(Clock::now() - t).count(); }
 
-struct Options {
-    std::string config;
-    std::vector<std::string> overrides;
-    bool headless = false;
-    int device = -1;
-    bool listDevices = false;
-    bool compareCpu = false;
-    bool exitWhenDone = false;
-    bool validation = false;
-    bool noOutput = false;
-    bool quiet = false;
-    bool profile = false;
-};
-
 void printUsage() {
     std::printf(
         "usage: finitecore <config.ini> [options]\n"
@@ -61,7 +49,8 @@ void printUsage() {
         "  --quiet             no progress output\n"
         "  --profile           print GPU submission statistics\n"
         "\n"
-        "window keys: space pause | r restart | +/- speed | m mesh | c colormap | s screenshot | q quit\n");
+        "window keys: space pause | r restart | +/- speed | m mesh | c colormap | s screenshot | q quit\n"
+        "elasticity:  f cycles the coloured field (von Mises, displacement, ...)\n");
 }
 
 Options parseArgs(int argc, char** argv) {
@@ -147,26 +136,6 @@ struct ColorRange {
     }
 };
 
-std::string formatTime(double t, double dt) {
-    const int decimals = std::clamp(static_cast<int>(std::ceil(-std::log10(dt) - 1e-9)), 0, 6);
-    char buf[64];
-    std::snprintf(buf, sizeof(buf), "%.*f", decimals, t);
-    return buf;
-}
-
-// 3D camera/cut settings from the config (cut point defaults to the domain centre).
-View3D initialView(const ProblemDef& p, const Mesh& m) {
-    View3D v;
-    v.mode = p.view.mode;
-    v.axis = p.view.axis;
-    v.yaw = p.view.yaw;
-    v.pitch = p.view.pitch;
-    v.zoom = p.view.zoom;
-    const double center[3] = {0.5 * (m.xmin + m.xmax), 0.5 * (m.ymin + m.ymax), 0.5 * (m.zmin + m.zmax)};
-    for (int a = 0; a < 3; ++a) v.cut[a] = p.view.cutSet ? p.view.cut[a] : center[a];
-    return v;
-}
-
 // Camera turn from [view] spin (degrees per second of playback) at simulated time t.
 double spinAngle(const ProblemDef& p, const FemSystem& sys, double t) {
     return p.view.spin * (t / sys.tEnd) * p.view.playback;
@@ -203,74 +172,43 @@ FrameInfo makeFrame(const ProblemDef& p, const Simulation& sim, const FemSystem&
     return f;
 }
 
-#ifdef FC_HAVE_GLFW
-struct WindowInput {
-    bool paused = false, reset = false, toggleMesh = false, screenshot = false;
-    int colormapStep = 0;
-    double speed = 1.0;
-    // 3D navigation
-    bool dragging = false, resetView = false;
-    double lastX = 0, lastY = 0, dYaw = 0, dPitch = 0, zoomSteps = 0;
-    int modeStep = 0, axis = -1, cutSteps = 0;
-};
-
-void mouseButtonCallback(GLFWwindow* w, int button, int action, int) {
-    auto* in = static_cast<WindowInput*>(glfwGetWindowUserPointer(w));
-    if (button != GLFW_MOUSE_BUTTON_LEFT) return;
-    in->dragging = action == GLFW_PRESS;
-    glfwGetCursorPos(w, &in->lastX, &in->lastY);
-}
-
-void cursorCallback(GLFWwindow* w, double x, double y) {
-    auto* in = static_cast<WindowInput*>(glfwGetWindowUserPointer(w));
-    if (!in->dragging) return;
-    in->dYaw -= 0.35 * (x - in->lastX);
-    in->dPitch -= 0.35 * (y - in->lastY);
-    in->lastX = x;
-    in->lastY = y;
-}
-
-void scrollCallback(GLFWwindow* w, double, double dy) {
-    static_cast<WindowInput*>(glfwGetWindowUserPointer(w))->zoomSteps += dy;
-}
-
-void keyCallback(GLFWwindow* w, int key, int, int action, int) {
-    if (action != GLFW_PRESS && action != GLFW_REPEAT) return;
-    auto* in = static_cast<WindowInput*>(glfwGetWindowUserPointer(w));
-    switch (key) {
-        case GLFW_KEY_SPACE: in->paused = !in->paused; break;
-        case GLFW_KEY_R: in->reset = true; break;
-        case GLFW_KEY_M: in->toggleMesh = true; break;
-        case GLFW_KEY_C: in->colormapStep++; break;
-        case GLFW_KEY_S: in->screenshot = true; break;
-        case GLFW_KEY_EQUAL:
-        case GLFW_KEY_KP_ADD:
-        case GLFW_KEY_RIGHT_BRACKET: in->speed = std::min(in->speed * 2.0, 1024.0); break;
-        case GLFW_KEY_MINUS:
-        case GLFW_KEY_KP_SUBTRACT:
-        case GLFW_KEY_LEFT_BRACKET: in->speed = std::max(in->speed / 2.0, 1.0 / 1024.0); break;
-        case GLFW_KEY_V: in->modeStep++; break;
-        case GLFW_KEY_X: in->axis = 0; break;
-        case GLFW_KEY_Y: in->axis = 1; break;
-        case GLFW_KEY_Z: in->axis = 2; break;
-        case GLFW_KEY_RIGHT:
-        case GLFW_KEY_UP:
-        case GLFW_KEY_PAGE_UP: in->cutSteps++; break;
-        case GLFW_KEY_LEFT:
-        case GLFW_KEY_DOWN:
-        case GLFW_KEY_PAGE_DOWN: in->cutSteps--; break;
-        case GLFW_KEY_HOME: in->resetView = true; break;
-        case GLFW_KEY_ESCAPE:
-        case GLFW_KEY_Q: glfwSetWindowShouldClose(w, GLFW_TRUE); break;
-        default: break;
-    }
-}
-#endif
-
 DiagonalPattern patternFromName(const std::string& s) {
     if (s == "right") return DiagonalPattern::Right;
     if (s == "left") return DiagonalPattern::Left;
     return DiagonalPattern::Alternating;
+}
+
+Mesh buildMesh(const MeshDef& md) {
+    if (md.kind == "tube") {
+        TubeSpec spec;
+        std::copy(md.origin, md.origin + 3, spec.origin);
+        spec.length = md.length;
+        spec.bend = md.bend;
+        spec.radius = [&md](double s) { return md.radius.eval(s, 0, 0, 0); };
+        spec.section = [&md](double a, double s) { return md.section.eval(a, s, 0, 0); };
+        if (md.cavity.valid()) spec.cavity = [&md](double s) { return md.cavity.eval(s, 0, 0, 0); };
+        spec.cellsAlong = md.cells[0];
+        spec.cellsAcross = md.cells[1];
+        return makeTubeMesh(spec);
+    }
+    if (md.kind == "ibeam") {
+        IBeamSpec spec;
+        std::copy(md.origin, md.origin + 3, spec.origin);
+        spec.length = md.length;
+        spec.height = md.height;
+        spec.width = md.width;
+        spec.web = md.web;
+        spec.flange = md.flange;
+        spec.cellsAlong = md.cells[0];
+        spec.cellsAcross = md.cells[1];
+        spec.cellsThrough = md.cells[2];
+        return makeIBeamMesh(spec);
+    }
+    if (md.dim == 3)
+        return makeBoxMesh(md.origin[0], md.origin[1], md.origin[2], md.size[0], md.size[1], md.size[2], md.cells[0],
+                           md.cells[1], md.cells[2]);
+    return makeRectangleMesh(md.origin[0], md.origin[1], md.size[0], md.size[1], md.cells[0], md.cells[1],
+                             patternFromName(md.pattern));
 }
 
 int run(int argc, char** argv) {
@@ -288,25 +226,8 @@ int run(int argc, char** argv) {
 
     const auto tSetup = Clock::now();
     const MeshDef& md = prob.mesh;
-    Mesh mesh;
-    if (md.kind == "tube") {
-        TubeSpec spec;
-        std::copy(md.origin, md.origin + 3, spec.origin);
-        spec.length = md.length;
-        spec.bend = md.bend;
-        spec.radius = [&md](double s) { return md.radius.eval(s, 0, 0, 0); };
-        spec.section = [&md](double a, double s) { return md.section.eval(a, s, 0, 0); };
-        if (md.cavity.valid()) spec.cavity = [&md](double s) { return md.cavity.eval(s, 0, 0, 0); };
-        spec.cellsAlong = md.cells[0];
-        spec.cellsAcross = md.cells[1];
-        mesh = makeTubeMesh(spec);
-    } else if (md.dim == 3) {
-        mesh = makeBoxMesh(md.origin[0], md.origin[1], md.origin[2], md.size[0], md.size[1], md.size[2], md.cells[0],
-                           md.cells[1], md.cells[2]);
-    } else {
-        mesh = makeRectangleMesh(md.origin[0], md.origin[1], md.size[0], md.size[1], md.cells[0], md.cells[1],
-                                 patternFromName(md.pattern));
-    }
+    Mesh mesh = buildMesh(md);
+    if (prob.physics == Physics::Elasticity) return runElasticity(opt, prob, mesh);
     // The plot area of the image: the domain's aspect in 2D, a fixed 4:3-ish frame for the 3D camera.
     const double plotAspect = md.dim == 3 ? 1.3 : md.size[0] / md.size[1];
     Assembly assembly = assemble(prob, mesh);
@@ -336,38 +257,8 @@ int run(int argc, char** argv) {
     vopt.validation = opt.validation;
     bool wantWindow = prob.view.window && !opt.headless;
 #ifdef FC_HAVE_GLFW
-    GLFWwindow* window = nullptr;
-    if (wantWindow) {
-        if (!glfwInit()) {
-            std::fprintf(stderr, "note: no display available, running headless\n");
-            wantWindow = false;
-        } else if (!glfwVulkanSupported()) {
-            std::fprintf(stderr, "note: GLFW reports no Vulkan presentation support, running headless\n");
-            glfwTerminate();
-            wantWindow = false;
-        }
-    }
-    if (wantWindow) {
-        uint32_t count = 0;
-        const char** exts = glfwGetRequiredInstanceExtensions(&count);
-        for (uint32_t i = 0; i < count; ++i) vopt.instanceExtensions.push_back(exts[i]);
-        glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
-        const int h = prob.view.height;
-        const int w = prob.view.width > 0 ? prob.view.width
-                                          : static_cast<int>(Renderer::preferredWidth(h, plotAspect));
-        window = glfwCreateWindow(w, h, ("FiniteCore - " + prob.title).c_str(), nullptr, nullptr);
-        if (!window) {
-            std::fprintf(stderr, "note: could not create a window, running headless\n");
-            glfwTerminate();
-            wantWindow = false;
-        } else {
-            vopt.createSurface = [window](VkInstance inst) {
-                VkSurfaceKHR s = VK_NULL_HANDLE;
-                VK_CHECK(glfwCreateWindowSurface(inst, window, nullptr, &s));
-                return s;
-            };
-        }
-    }
+    GLFWwindow* window = wantWindow ? openWindow(prob, plotAspect, vopt) : nullptr;
+    wantWindow = window != nullptr;
 #else
     if (wantWindow) std::fprintf(stderr, "note: built without GLFW, running headless\n");
     wantWindow = false;
@@ -443,13 +334,8 @@ int run(int argc, char** argv) {
                             "home reset view\n");
             Presenter presenter(ctx, renderer, window);
             WindowInput input;
-            glfwSetWindowUserPointer(window, &input);
-            glfwSetKeyCallback(window, keyCallback);
-            glfwSetMouseButtonCallback(window, mouseButtonCallback);
-            glfwSetCursorPosCallback(window, cursorCallback);
-            glfwSetScrollCallback(window, scrollCallback);
+            attachInput(window, &input);
             View3D view = configView;
-            const double lo[3] = {mesh.xmin, mesh.ymin, mesh.zmin}, hi[3] = {mesh.xmax, mesh.ymax, mesh.zmax};
             const double simRate = sys.tEnd / prob.view.playback;  // simulated seconds per wall second
             double simTarget = 0.0;
             bool showMesh = prob.view.mesh;
@@ -479,34 +365,8 @@ int run(int argc, char** argv) {
                     colormap = (colormap + input.colormapStep) % 4;
                     input.colormapStep = 0;
                 }
-                if (mesh.dim == 3) {
-                    view.yaw += input.dYaw;
-                    view.pitch = std::clamp(view.pitch + input.dPitch, -89.0, 89.0);
-                    view.zoom = std::clamp(view.zoom * std::pow(1.15, input.zoomSteps), 0.2, 25.0);
-                    input.dYaw = input.dPitch = input.zoomSteps = 0.0;
-                    if (input.modeStep) {
-                        view.mode = (view.mode + input.modeStep) % 4;
-                        input.modeStep = 0;
-                    }
-                    if (input.axis >= 0) {  // choose the cut axis; from the plain surface view switch to a clip
-                        view.axis = input.axis;
-                        if (view.mode == View3D::Surface) view.mode = View3D::Clip;
-                        input.axis = -1;
-                    }
-                    if (input.cutSteps) {
-                        const int a = view.axis;
-                        view.cut[a] = std::clamp(view.cut[a] + input.cutSteps * (hi[a] - lo[a]) / 40.0, lo[a], hi[a]);
-                        input.cutSteps = 0;
-                    }
-                    if (input.resetView) {
-                        view = configView;
-                        input.resetView = false;
-                    }
-                } else {
-                    input.dYaw = input.dPitch = input.zoomSteps = 0.0;
-                    input.modeStep = input.cutSteps = 0;
-                    input.axis = -1;
-                }
+                input.fieldStep = 0;
+                applyNavigation(input, view, configView, mesh);
                 const auto now = Clock::now();
                 const double frameDt = std::min(0.1, std::chrono::duration<double>(now - lastFrame).count());
                 lastFrame = now;
@@ -629,10 +489,7 @@ int run(int argc, char** argv) {
         if (sim.unconvergedSteps) exitCode = 2;
     }
 #ifdef FC_HAVE_GLFW
-    if (window) {
-        glfwDestroyWindow(window);
-        glfwTerminate();
-    }
+    closeWindow(window);
 #endif
     return exitCode;
 }

@@ -11,10 +11,12 @@ layout(location = 1) in float inS;
 
 layout(location = 0) out vec3 vWorld;
 layout(location = 1) out float vT;
+layout(location = 2) out vec3 vRef;
 
 void main() {
     vec3 p = mix(nodePosition(inEdge.x), nodePosition(inEdge.y), inS);
-    vWorld = p;
+    vRef = p;
+    vWorld = p + mix(nodeDisplacement(inEdge.x), nodeDisplacement(inEdge.y), inS);
     vT = mix(T[inEdge.x], T[inEdge.y], inS);
-    gl_Position = S.viewProj * vec4(p, 1.0);
+    gl_Position = S.viewProj * vec4(vWorld, 1.0);
 }

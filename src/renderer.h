@@ -34,22 +34,34 @@ struct FrameInfo {
     int colormap = 0;
     int contours = 10;
     bool showMesh = false;
-    View3D view;  // 3D meshes only
+    bool outline = false;  // 3D: sharp edges of the (deformed) shape, and of the undeformed one if deformed
+    View3D view;           // 3D meshes only
 };
 
-// Draws the FEM temperature field straight from the solver's T buffer, plus
-// isotherms, mesh, colour bar and text, into an offscreen image shared by the
-// window presenter and the frame exporter.
+// Draws a nodal field (the FEM temperature straight from the solver's T
+// buffer, or a stress / displacement field) plus isolines, mesh, colour bar
+// and text, into an offscreen image shared by the window presenter and the
+// frame exporter.
 //   2D: the triangles, coloured per node (exactly the P1 field).
 //   3D: the exterior surface and planar cuts through the tetrahedra, with an
 //       orbit camera, depth buffer and lighting; cut-away modes reveal the
-//       interior.
+//       interior. With a displacement buffer the shape is drawn deformed
+//       (position + scale * displacement); cuts stay where they are in the
+//       undeformed shape.
 class Renderer {
 public:
-    Renderer(VulkanContext& ctx, const Mesh& mesh, VkBuffer temperature);
+    // field: one float per mesh node. displacement (3D only, optional): three
+    // floats per mesh node.
+    Renderer(VulkanContext& ctx, const Mesh& mesh, VkBuffer field, VkBuffer displacement = VK_NULL_HANDLE);
     ~Renderer();
     Renderer(const Renderer&) = delete;
     Renderer& operator=(const Renderer&) = delete;
+
+    // Drawn displacement = scale * displacement buffer. `host` holds the same
+    // data as that buffer (for the outlines of cuts); it may be null if scale = 0.
+    void setDeformation(float scale, const float* host);
+    // Box the 3D camera keeps in view (default: the mesh's bounding box).
+    void setViewBounds(const double lo[3], const double hi[3]);
 
     RenderTarget createTarget(uint32_t width, uint32_t height, bool readback);
     void destroyTarget(RenderTarget& t);
@@ -91,6 +103,7 @@ private:
         size_t rimCapacity = 0;
         uint32_t rimCount = 0;
         double at = 0;
+        uint64_t rimVersion = 0;  // deformation the rim was built for
         bool valid = false;
     };
     struct Camera {
@@ -125,7 +138,12 @@ private:
 
     VulkanContext& ctx_;
     const Mesh& mesh_;
-    VkBuffer temperature_;
+    VkBuffer field_;
+    VkBuffer displacement_;
+    float deformScale_ = 0.0f;
+    const float* deformHost_ = nullptr;
+    uint64_t deformVersion_ = 0;  // bumped by setDeformation: the cut outlines follow the shape
+    double viewLo_[3] = {0, 0, 0}, viewHi_[3] = {0, 0, 0};
     VkSampleCountFlagBits samples_ = VK_SAMPLE_COUNT_1_BIT;
     VkFormat depthFormat_ = VK_FORMAT_D32_SFLOAT;
 
@@ -135,9 +153,11 @@ private:
     Buffer surfaceIndices_; // 3D boundary triangles
     Buffer edgeIndices_;    // wireframe
     Buffer outlineIndices_; // 2D boundary edges
+    Buffer featureIndices_; // 3D sharp edges of the shape (deformable meshes)
     Buffer boxLines_;       // 3D bounding box (24 vertices)
     Buffer font_;
-    uint32_t cellIndexCount_ = 0, surfaceIndexCount_ = 0, edgeIndexCount_ = 0, outlineIndexCount_ = 0;
+    uint32_t cellIndexCount_ = 0, surfaceIndexCount_ = 0, edgeIndexCount_ = 0, outlineIndexCount_ = 0,
+             featureIndexCount_ = 0;
 
     // Per-frame data (host-visible).
     Buffer barPos_, barT_, lines_, text_, sceneUbo_;

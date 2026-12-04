@@ -18,16 +18,29 @@ struct Region {
     std::string describe() const;
 };
 
+// heat: transient heat conduction (GPU time stepping).
+// elasticity: static linear elasticity, solved at every (pseudo-)time step.
+enum class Physics { Heat, Elasticity };
+
 struct MaterialDef {
     std::string name;
     Region region;
-    double conductivity = 0;  // k   [W/(m K)]
-    double density = 0;       // rho [kg/m^3]
-    double specificHeat = 0;  // cp  [J/(kg K)]
+    double conductivity = 0;  // k   [W/(m K)]       heat
+    double density = 0;       // rho [kg/m^3]        heat (rho c), elasticity (weight)
+    double specificHeat = 0;  // cp  [J/(kg K)]      heat
+    double youngs = 0;        // E   [Pa]            elasticity
+    double poisson = 0;       // nu  [-]             elasticity
 };
 
 enum class BcType { Insulated, Dirichlet, Neumann, Robin };
 const char* bcTypeName(BcType t);
+
+// Elasticity boundary conditions. Fixed: u = 0. Displacement: the given
+// components prescribed, the others free (e.g. uz = 0 for a roller).
+// Pressure: normal pressure pushing into the body. Traction: a force per
+// area. Force: a total force spread evenly over the selected area.
+enum class SupportType { Free, Fixed, Displacement, Pressure, Traction, Force };
+const char* supportTypeName(SupportType t);
 
 struct BoundaryDef {
     std::string name;
@@ -38,6 +51,12 @@ struct BoundaryDef {
     Expr flux;         // Neumann: q(x, y, z, t), into body  [W/m^2]
     Expr h;            // Robin: h(x, y, z)                  [W/(m^2 K)]
     Expr ambient;      // Robin: T_inf(x, y, z, t)
+    // elasticity
+    SupportType support = SupportType::Free;
+    Expr nodes;     // Fixed / Displacement: only the facets' nodes where this (x, y, z) holds (lines, points)
+    Expr u[3];      // Displacement: ux, uy, uz (x, y, z, t) [m]; invalid = free
+    Expr pressure;  // Pressure: p(x, y, z, t) [Pa]
+    Expr vec[3];    // Traction [Pa] or Force [N] components (x, y, z, t / t)
 };
 
 struct SourceDef {
@@ -53,11 +72,12 @@ struct ProbeDef {
 };
 
 struct MeshDef {
-    std::string kind = "rectangle";  // rectangle (2D) | box | tube (3D)
+    std::string kind = "rectangle";  // rectangle (2D) | box | tube | ibeam (3D)
     int dim = 2;
+    int order = 1;  // element order: 1 = linear, 2 = quadratic (elasticity only)
     double origin[3] = {0, 0, 0};
     double size[3] = {1, 1, 0};
-    int cells[3] = {64, 64, 0};           // tube: along, across
+    int cells[3] = {64, 64, 0};           // tube: along, across; ibeam: along, across, through
     std::string pattern = "alternating";  // 2D diagonal pattern
     double thickness = 1.0;               // 2D plate thickness [m]; 1 = per unit depth
     // tube
@@ -65,6 +85,8 @@ struct MeshDef {
     Expr radius;   // radius(s) [m], s in [0, 1] along the tube
     Expr section;  // relative radius vs. (angle around the centre line, s)
     Expr cavity;   // radius(s) [m] of a hole along the centre line; invalid = solid
+    // ibeam (length above)
+    double height = 0.0, width = 0.0, web = 0.0, flange = 0.0;  // [m]
 };
 
 struct TimeDef {
@@ -91,6 +113,9 @@ struct ViewDef {
     int contours = 10;
     bool mesh = false;
     std::string unit = "\xC2\xB0" "C";
+    // elasticity
+    std::string field = "von_mises";  // colour: von_mises | displacement | ux uy uz | sxx syy szz sxy syz sxz
+    double scale = 0.0;               // drawn displacement = scale * u; 0 = auto
     // 3D only
     int mode = 2;  // 0 surface, 1 clip, 2 octant, 3 slices
     int axis = 0;  // clip axis
@@ -112,6 +137,7 @@ struct OutputDef {
 struct ProblemDef {
     std::string title;
     std::string configPath;
+    Physics physics = Physics::Heat;
     MeshDef mesh;
     MaterialDef baseMaterial;
     std::vector<MaterialDef> materials;  // applied in order over the base material
@@ -123,6 +149,10 @@ struct ProblemDef {
     int faceCount = 2;
     bool hasExact = false;
     Expr exact;
+    // elasticity
+    bool hasGravity = false;
+    Expr gravity[3];     // acceleration [m/s^2] (may use t)
+    Expr exactU[3];      // [verify] ux, uy, uz (x, y, z, t)
     TimeDef time;
     SolverDef solver;
     ViewDef view;
@@ -132,5 +162,7 @@ struct ProblemDef {
 ProblemDef parseProblem(const Config& cfg);
 const char* colormapName(int index);
 const char* viewModeName(int mode);
+// Elasticity colour fields, in the order the window's `f` key cycles them.
+const std::vector<std::string>& elasticFieldNames();
 
 }  // namespace fc

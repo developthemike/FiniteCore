@@ -2,16 +2,19 @@
 
 Transient heat conduction in **2D and 3D** with the **finite element method**,
 time-stepped on the GPU with **Vulkan compute** and animated live with **Vulkan
-graphics**. Written in C++20.
+graphics** – and **static linear elasticity** in 3D: the deflection and stresses
+of beams and other solids, with quadratic elements and an algebraic multigrid
+solver. Written in C++20.
 
 ```
 rho c dT/dt = div(k grad T) + Q     linear (P1) triangles in 2D, tetrahedra in 3D, theta-scheme in time
+-div sigma(u) = rho g               quadratic (P2) tetrahedra, sigma = lambda tr(eps) I + 2 mu eps
 ```
 
 Everything is configured from a small INI file: geometry and mesh density,
-materials (with regions), boundary conditions, heat sources, initial state,
-time integration, solver, view and outputs. Any value can be an expression in
-`x`, `y`, `z`, `t` and your own named constants.
+materials (with regions), boundary conditions, heat sources or loads, initial
+state, time integration, solver, view and outputs. Any value can be an
+expression in `x`, `y`, `z`, `t` and your own named constants.
 
 | 2D: `configs/simple_plate.ini` | 2D: `configs/heat_spreader.ini` |
 |---|---|
@@ -20,6 +23,8 @@ time integration, solver, view and outputs. Any value can be an expression in
 | ![cube](docs/cube_3d.png) | ![heat sink](docs/heat_sink_3d.png) |
 | **3D: `configs/banana.ini`** (curved `tube` mesh) | **3D: `configs/turkey.ini`** (hollow `tube` mesh, °F) |
 | ![banana](docs/banana.png) | ![turkey](docs/turkey.png) |
+| **Elasticity: `configs/ibeam.ini`** (`ibeam` mesh, von Mises stress) | **Elasticity: `configs/ibeam_cantilever.ini`** (displacement) |
+| ![steel I-beam](docs/ibeam.png) | ![I-beam cantilever](docs/ibeam_cantilever.png) |
 
 ## Build
 
@@ -47,6 +52,8 @@ The shaders are compiled to SPIR-V at build time and embedded in the binary.
 ./build/finitecore configs/banana.ini                       # a curved 3D shape: baking a banana
 ./build/finitecore configs/turkey.ini                       # a hollow 3D shape: roasting a turkey
 ./build/finitecore configs/verify_sine_3d.ini --headless    # compare against the exact solution
+./build/finitecore configs/ibeam.ini                        # elasticity: a steel I-beam sagging under a floor load
+./build/finitecore configs/verify_bending.ini --headless    # elasticity: the exact pure-bending solution
 ```
 
 Useful options:
@@ -66,7 +73,9 @@ Window keys: `space` pause · `r` restart · `+`/`-` playback speed · `m` mesh
 wireframe · `c` cycle colormap · `s` screenshot · `q`/`Esc` quit.
 In 3D also: **drag** to rotate · **scroll** to zoom · `v` cycle view mode
 (surface → clip → octant → slices) · `x`/`y`/`z` choose the cut axis · arrow
-keys move the cut · `Home` reset the view.
+keys move the cut · `Home` reset the view. Elasticity: `f` cycles the coloured
+field (von Mises, displacement, its components, the stress components) and `r`
+replays the load steps.
 
 ### Outputs (in `output/<config name>/` by default)
 
@@ -74,6 +83,12 @@ keys move the cut · `Home` reset the view.
 * `timeseries.csv` – time, min/max/mean temperature, probe values, errors vs. `[verify] exact`
 * `frames/frame_NNNNN.png` – lossless frames (`png = true`)
 * `field.pvd` + `vtk/*.vtu` – the full FE field over time for ParaView (`vtk = true`; open the `.pvd`)
+
+Elasticity writes the same files: the CSV has, per step, the CG iterations, the
+range of each displacement component, the largest |u| and von Mises stress, the
+total applied load and support reaction, and ux, uy, uz, von Mises at every
+probe (SI units: m, Pa, N); the VTK files carry the displacement vectors, the
+stress tensors and von Mises.
 
 ## The simple cases
 
@@ -104,6 +119,33 @@ USDA chart (4¼–4½ h for an unstuffed 18–20 lb bird).
 At 4.5 h the breast reads ~178 °F and the inner thigh ~186 °F. Bones, drumsticks,
 wings and carry-over cooking during the rest are not modelled.
 
+## Deflection of a steel I-beam
+
+`configs/ibeam.ini` (3D elasticity): an IPE 300 floor beam of S355 steel (the
+section without its root fillets) spans 6 m and carries 15 kN/m on its top
+flange – a 5 kN/m² floor load on beams 3 m apart – plus its own weight. Each
+end is bolted through its web (a simple shear connection): the end face of the
+web is held up and sideways but free to rotate, so the beam is simply
+supported; a line across the bottom face at midspan, which stays put by
+symmetry, keeps it from drifting along its axis. Time is a load factor: the
+floor load grows from 0 to its full value over t = 0..1, every step is a static
+equilibrium, and the picture shows the beam sagging under the growing load,
+drawn 20× exaggerated over the faint outline of its undeformed shape.
+
+| full load, q = 15.40 kN/m | beam theory | 3D solid model |
+|---|---|---|
+| midspan deflection | 15.47 mm bending + 0.42 mm shear = 15.89 mm (Timoshenko) | 15.90 mm (L/378) |
+| bending stress, midspan flange | M c / I = 130.0 MPa | 130.3 MPa (bottom face) |
+| support reactions | 46.20 kN each | 46.20 kN each |
+
+The model has 145 k unknowns (quadratic tetrahedra, 120 cells along the beam,
+33 in the section) and solves all 26 load steps in 6 s; only two of them need
+real work, the others are linear combinations of earlier ones (see below).
+Supports deserve care in a solid model: an earlier version held 100 mm bearing
+strips flat under the bottom flange, which stops the ends from rotating, and
+read 10.9 mm and 770 MPa at their edges – a different structure, not a worse
+solver.
+
 ## Configuration reference
 
 Values are expressions: `+ - * / % ^`, comparisons (`< <= > >= == !=` → 0/1),
@@ -115,10 +157,11 @@ where noted (`z` only in 3D). `#` starts a comment. Unknown keys are reported
 
 | Section | Keys (default) |
 |---|---|
-| global | `title` |
+| global | `title` · `physics` = heat / elasticity (heat; see the elasticity table below) |
 | `[constants]` | `name = expression`, evaluated in order, usable everywhere (case-sensitive) |
-| `[mesh]` | `size = Lx, Ly` (2D) or `size = Lx, Ly, Lz` (3D box; z is up) — 2D also accepts `width`, `height` · `origin` (0, …) · `cells = nx, ny[, nz]` or `nx`, `ny`, `nz` (missing counts keep cells cubic; nx defaults to 64 in 2D, 32 in 3D) · `type` = rectangle / box (inferred from `size`) / tube · 2D only: `pattern` = alternating / right / left, `thickness` (1 m) |
+| `[mesh]` | `size = Lx, Ly` (2D) or `size = Lx, Ly, Lz` (3D box; z is up) — 2D also accepts `width`, `height` · `origin` (0, …) · `cells = nx, ny[, nz]` or `nx`, `ny`, `nz` (missing counts keep cells cubic; nx defaults to 64 in 2D, 32 in 3D) · `type` = rectangle / box (inferred from `size`) / tube / ibeam · 2D only: `pattern` = alternating / right / left, `thickness` (1 m) · `order` = 1 / 2: linear or quadratic elements (elasticity only; default 2) |
 | `[mesh]` `type = tube` | a solid swept along a circular arc in the x-z plane, centred on `origin`: `length` (m, along the centre line) · `bend` (radius of the arc in m; 0 = straight along x) · `radius = expr(s)` (m; `s` = 0…1 from the start to the end) · `section = expr(angle, s)` (relative radius around the centre line, default 1 = round; `angle` 0 points to the centre of the bend, +z for a straight tube, and π/2 to −y) · `cavity = expr(s)` (optional: m, radius of a round hole along the centre line, open at both ends) · `cells = along, across` (hollow: across/2 cells through the wall, 4 × across around). Sides: `start`, `end`, `surface`, and `cavity` when hollow. The radius must stay below `bend`. |
+| `[mesh]` `type = ibeam` | a straight I-beam (two flanges and a web, no root fillets) along x; the section is centred on `origin` (the centroid of the start section, default 0, 0, 0) and z is up: `length`, `height` (overall depth), `width` (flange width), `web`, `flange` (thicknesses), all in m · `cells = along, across[, through]`: cells along x, across the flange width (8; sets the cell size in the section), and at least `through` (1) through each plate (along defaults to cells twice as long as wide). Sides: `start`, `end`, `top` (top face of the top flange), `bottom` (bottom face of the bottom flange), `surface` (the rest); aliases `left right xmin xmax zmin zmax`. |
 | `[material]` | `conductivity` k [W/(m K)], `density` ρ [kg/m³], `specific_heat` c [J/(kg K)] — required |
 | `[material.NAME]` | a region + any of the three properties; later sections win. Regions: `rect = x0,y0,x1,y1` · `circle = cx,cy,r` (in 3D these extend through all z: a prism / cylinder) · `box = x0,y0,z0,x1,y1,z1` · `sphere = cx,cy,cz,r` (3D) · `where = expr(x,y[,z])` |
 | `[initial]` | `temperature = expr(x,y[,z])` |
@@ -131,6 +174,22 @@ where noted (`z` only in 3D). `#` starts a comment. Unknown keys are reported
 | `[output]` | `directory` (output/NAME) · `interval` (end/120) · `gif` (true) · `csv` (true) · `png` (false) · `vtk` (false) · `height` (600) · `width` (auto) · `gif_fps` (20) |
 | `[probes]` | `name = x, y[, z]` — temperature histories in `timeseries.csv` |
 | `[verify]` | `exact = expr(x,y[,z],t)` — error vs. an analytical solution at every output |
+
+With `physics = elasticity` (3D meshes) these sections change; `[initial]`,
+`[source.*]` and `[faces]` do not apply:
+
+| Section | Keys (default) |
+|---|---|
+| `[material]` | `youngs_modulus` E [Pa], `poisson_ratio` ν — required · `density` ρ [kg/m³] (0; needed for `[gravity]`) |
+| `[material.NAME]` | a region (as above) + any of the three |
+| `[boundary.NAME]` | `side`, `where` as above, and `type` = `fixed` (u = 0) / `displacement` (any of `ux`, `uy`, `uz` = expr(x,y,z,t) in m; the others stay free, e.g. `uz = 0` for a roller) / `pressure` (`pressure` = expr(x,y,z,t) in Pa, pushing into the body) / `traction` (`traction = tx, ty, tz`, Pa, may use x,y,z,t) / `force` (`force = Fx, Fy, Fz`, N in total, spread evenly over the selected area, may use t) / `free`. Supports may also set `nodes = expr(x,y,z)`: only the selected faces' nodes where it holds are held (lines, points). Every section acts on all the faces it selects: supports combine per component (a later section overrides only the components it sets) and loads add up. Unassigned faces are free. |
+| `[gravity]` | `acceleration = gx, gy, gz` (m/s², may use t), e.g. 0, 0, −9.81 for self-weight |
+| `[time]` | optional: `end` (1) · `dt` (= end). Every step is a static equilibrium under the loads at time t, so t can ramp a load up or move it; one step = a single static solve |
+| `[solver]` | `tolerance` (1e-8, relative residual) · `max_iterations` (500) |
+| `[view]` | as above, plus `field` = von_mises / displacement / ux / uy / uz / sxx / syy / szz / sxy / syz / sxz (von_mises; shown in MPa or mm) · `scale` (auto: the largest displacement drawn at ~8% of the model's size; 1 = true scale). Defaults: `colormap = turbo`, `mode = surface` |
+| `[output]` | as above; `interval` defaults to every step |
+| `[probes]` | `name = x, y, z` — displacement and von Mises histories in `timeseries.csv`; the final values are also printed |
+| `[verify]` | `ux`, `uy`, `uz` = expr(x,y,z,t) — max displacement error vs. an analytical solution (any subset) |
 
 The 2D model is per unit depth (`thickness = 1`), or a plate of given thickness
 with in-plane conduction: `power` is then total watts, edge `flux`/`h` act on the
@@ -200,6 +259,50 @@ bitmap font complete the frame (4× MSAA, dynamic rendering). The same offscreen
 frame is blitted to the window swapchain or copied back for PNG/GIF export; GIF
 frames get their own median-cut palettes so lit 3D surfaces quantise cleanly.
 
+**Elasticity (`src/elasticity.cpp`, `src/amg.cpp`, `src/elastic_app.cpp`).**
+The `ibeam` mesh cuts the section with grid lines on every face of the flanges and
+the web, extrudes it along x and splits every cell into the same six Kuhn
+tetrahedra as the box, so it is conforming. Elements are quadratic (10-node)
+tetrahedra by default – the mesh plus one node per edge – because linear
+tetrahedra lock in bending (they are far too stiff; see the cantilever below),
+while quadratic ones represent the linearly varying strain of a bent beam
+exactly. The stiffness `K(a,i)(b,j) = ∫ λ ∂ᵢNₐ ∂ⱼN_b + μ ∂ⱼNₐ ∂ᵢN_b + μ δᵢⱼ ∇Nₐ·∇N_b`
+is integrated exactly with a 4-point rule, in parallel, into a CSR matrix of 3×3
+blocks. Loads reuse the heat code's weighted expression terms: pressure along
+the outward normal (found from the tetrahedron behind each facet), traction and
+total force with a 6-point rule on the facets, gravity `ρ g ∫ Nₐ`. Prescribed
+displacements are eliminated symmetrically – their couplings move the prescribed
+values to the right-hand side, and the original rows give the support reactions,
+which are checked against the applied load at every output.
+
+The heat solver's fp32 GPU path does not work here. A slender beam's stiffness
+matrix has a condition number around 10⁹, so the rounding error of a
+single-precision matrix–vector product is about ε·κ ≈ 6·10⁻⁸ · 10⁹ ≫ 1 times
+K u for the bending mode; an fp32 CG in a prototype ended 257× off. Even in
+double precision, Jacobi-preconditioned CG needed 51,611 iterations for the
+73 k-unknown cantilever. So elasticity is solved on the CPU, in double precision
+(OpenMP), by CG with a **smoothed-aggregation algebraic multigrid**
+preconditioner (Vaněk, Mandel & Brezina): the first coarsening goes from the
+quadratic to the linear elements with the exact interpolation (p-multigrid),
+the next ones group strongly coupled nodes into aggregates, orthonormalise the
+six rigid-body modes on each and smooth that prolongator with one damped-Jacobi
+step; coarse matrices are Galerkin products, the smoother a degree-3 Chebyshev
+polynomial (so the V-cycle stays symmetric), and fewer than ~1000 unknowns are
+factorised densely. Load steps start from the projection of the new
+right-hand side onto a K-orthonormal basis of the earlier solutions (Fischer
+1998): loads that are combinations of earlier ones – any load that grows
+linearly with t – cost no iterations. (The *true* residual of double-precision
+CG stalls at a few 10⁻⁸·|b| for these matrices, so a guess that good is kept
+rather than iterated on.)
+
+Stresses are recovered at the vertices as the volume-weighted average of every
+element's stress there. The solved steps are kept at the vertices and drawn by
+the GPU: the renderer takes a displacement buffer next to the field, the vertex
+shaders add `scale · u` to the node positions, and cut-away tests and slices
+use the undeformed positions, so a cut stays at the same material section. The
+sharp edges of the shape outline the deformed solid, and faintly the undeformed
+one.
+
 ## Verification and performance
 
 Measured on an Intel Arc A550M (discrete), Mesa ANV driver.
@@ -256,23 +359,69 @@ the CG kernels reach roughly 35–75 % of the card's memory bandwidth (the longe
 rows of 3D matrices are the less efficient end); the remaining cost is the
 iteration count of the Jacobi-preconditioned CG.
 
+### Elasticity
+
+Measured on the i7-12700H (20 threads); the elasticity solver runs on the CPU.
+
+**Pure bending** (`verify_bending.ini`): Saint-Venant's exact solution of 3D
+elasticity for a prismatic bar under an end moment is quadratic in x, y, z (with
+the anticlastic curvature of the section), so quadratic elements must reproduce it
+on any mesh. On the 2 m I-beam (40 × 8 cells, 49 k unknowns) the largest nodal
+error is 3.6·10⁻¹² m, 10⁻⁹ of the displacement – the level of the solver
+tolerance (10⁻¹⁰).
+Linear elements, refined in every direction (`cells` = along, across, through),
+converge slowly because they lock in bending:
+
+| linear elements, `--set mesh.order=1` | 10, 2, 1 | 20, 4, 2 | 40, 8, 4 | 80, 16, 8 |
+|---|---|---|---|---|
+| max error / max displacement | 21.7 % | 7.6 % | 2.9 % | 1.3 % |
+
+**Cantilever** (`ibeam_cantilever.ini`): 3 m, 10 kN at the tip; beam theory gives
+5.358 mm in bending plus 0.181 mm in shear, 5.539 mm. The solid model also feels
+the wall holding the root section flat, so it converges to about 5.53 mm:
+
+| tip deflection (centre line) | coarse (30, 4) | (60, 8) | (120, 16) | (240, 32) |
+|---|---|---|---|---|
+| quadratic elements | 5.511 mm (19 k unknowns) | 5.521 mm (73 k) | 5.526 mm (280 k) | |
+| linear elements | 5.102 mm (3 k) | 5.397 mm (12 k) | 5.484 mm (47 k) | 5.515 mm (269 k) |
+
+Quadratic elements with 19 k unknowns are as accurate as linear ones with 269 k.
+
+**Simply supported beam** (`ibeam.ini`): 15.90 mm at midspan vs. 15.89 mm from
+Timoshenko beam theory, 130.3 vs. 130.0 MPa bending stress (see
+[above](#deflection-of-a-steel-i-beam)).
+
+**Solver.** For the I-beam (145 k unknowns, 9.9 M nonzeros) the multigrid has 4
+levels (145 k → 25 k → 6.8 k → 888 unknowns, operator complexity 1.18) and takes
+0.2 s to set up; a solve from scratch needs 150–170 CG iterations (~3 s at
+~18 ms each, memory-bandwidth bound), the p-multigrid level halving the count of
+aggregation alone. The 280 k-unknown
+cantilever takes 128 iterations and ~5 s. Every solve checks equilibrium: the
+support reactions match the applied load to ~10⁻⁹.
+
 ## Layout
 
 ```
 configs/            example problems: simple_plate, heat_spreader, verify_sine (2D)
                     cube_3d, heat_sink_3d, banana, turkey,
                     verify_sine_3d, verify_tube, verify_hollow_tube (3D)
+                    ibeam, ibeam_cantilever, verify_bending (3D elasticity)
 shaders/            compute kernels (CG, explicit step) and render shaders
 src/
-  main.cpp          CLI, window loop (incl. 3D navigation), headless loop, summary
+  main.cpp          CLI, heat: window loop, headless loop, summary
+  app.*             shared by both front ends: options, window, 3D navigation
   config.*, expr.*  INI parser with expression evaluation
   problem.*         config -> problem definition
-  mesh.*            simplex mesh + rectangle / box generators
+  mesh.*            simplex mesh + rectangle / box / tube / ibeam generators
   fem.*             P1 assembly (2D/3D), boundary conditions, theta-scheme, load model
   gpu_solver.*      Vulkan compute time stepper (CG / explicit)
   cpu_solver.*      fp64 reference implementation
   simulation.*      time loop, output scheduling
-  renderer.*, presenter.*   Vulkan rendering (2D map, 3D scene with cuts), swapchain
+  elasticity.*      P1/P2 elasticity: assembly, supports, loads, stresses, reactions
+  sparse.*, amg.*   CSR kernels (OpenMP), smoothed-aggregation AMG, PCG
+  elastic_app.cpp   elasticity front end: load steps, summary, pictures, window
+  elastic_output.*  elasticity CSV and VTK writers
+  renderer.*, presenter.*   Vulkan rendering (2D map, 3D scene with cuts, deformed shapes), swapchain
   output.*, image_io.*      CSV, VTK, PNG, GIF writers
 ```
 
@@ -282,9 +431,15 @@ src/
   triangles or tetrahedra, named boundary facets); everything downstream —
   assembly, solver, cuts, VTK output — is already mesh-agnostic (the curved
   `tube` mesh already exercises that path).
-* A stronger preconditioner (Chebyshev polynomial or geometric multigrid) to cut CG
-  iterations on fine meshes.
+* A stronger preconditioner for the GPU heat solver (Chebyshev polynomial, or
+  multigrid like the elasticity solver's) to cut CG iterations on fine meshes.
 * Temperature-dependent properties (Picard iterations per step) or quadratic elements.
+* Thermal stresses: feed a temperature field from the heat solver into the
+  elasticity solver as an initial strain α (T − T₀).
+* Elasticity: other profiles (the I-beam generator's grid on the section's
+  breakpoints with a solid mask carries over directly to channels, tees and box
+  sections), root fillets, compression-only supports, natural frequencies, and a
+  mixed-precision GPU V-cycle under the double-precision CG.
 
 ## AI-assisted development
 

@@ -3,8 +3,9 @@
 #include "scene.glsl"
 #include "colormaps.glsl"
 
-layout(location = 0) in vec3 vWorld;
+layout(location = 0) in vec3 vWorld;  // drawn position
 layout(location = 1) in float vT;
+layout(location = 2) in vec3 vRef;    // undeformed position (cuts are made in the undeformed shape)
 layout(location = 0) out vec4 outColor;
 
 void main() {
@@ -16,9 +17,9 @@ void main() {
     float w = fwidth(v);
 
     if (draw.kind == 0) {
-        if (cutAway(vWorld)) discard;
+        if (cutAway(vRef)) discard;
     } else if (draw.kind <= 3) {
-        if (!sliceVisible(vWorld, draw.kind - 1)) discard;
+        if (!sliceVisible(vRef, draw.kind - 1)) discard;
     }
 
     vec3 c = colormap(S.style.x, s);

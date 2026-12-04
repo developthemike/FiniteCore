@@ -12,6 +12,7 @@ find_package(Vulkan REQUIRED)
 find_package(ZLIB REQUIRED)
 find_package(Threads REQUIRED)
 find_package(glfw3 3.3 QUIET)
+find_package(OpenMP QUIET COMPONENTS CXX)
 
 if(Vulkan_GLSLANG_VALIDATOR_EXECUTABLE)
   set(GLSLANG_VALIDATOR ${Vulkan_GLSLANG_VALIDATOR_EXECUTABLE})
@@ -44,6 +45,7 @@ endforeach()
 # ---- executable ----------------------------------------------------------------------
 add_executable(finitecore
   src/main.cpp
+  src/app.cpp
   src/config.cpp
   src/expr.cpp
   src/mesh.cpp
@@ -57,6 +59,11 @@ add_executable(finitecore
   src/output.cpp
   src/simulation.cpp
   src/vk_context.cpp
+  src/sparse.cpp
+  src/amg.cpp
+  src/elasticity.cpp
+  src/elastic_output.cpp
+  src/elastic_app.cpp
   ${SHADER_HEADERS})
 target_include_directories(finitecore PRIVATE src ${CMAKE_CURRENT_BINARY_DIR}/generated)
 target_link_libraries(finitecore PRIVATE Vulkan::Vulkan ZLIB::ZLIB Threads::Threads)
@@ -64,6 +71,13 @@ if(MSVC)
   target_compile_options(finitecore PRIVATE /W4)
 else()
   target_compile_options(finitecore PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
+endif()
+
+if(OpenMP_CXX_FOUND)
+  target_link_libraries(finitecore PRIVATE OpenMP::OpenMP_CXX)
+  message(STATUS "FiniteCore: OpenMP found - multithreaded elasticity solver")
+else()
+  message(STATUS "FiniteCore: OpenMP not found - the elasticity solver runs on one thread")
 endif()
 
 if(glfw3_FOUND)
