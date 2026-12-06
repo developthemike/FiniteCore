@@ -58,11 +58,51 @@
       "generator": "Visual Studio 18 2026",
       "architecture": "x64",
       "binaryDir": "${sourceDir}/build/vs2026"
+    },
+    {
+      "name": "macos-base",
+      "hidden": true,
+      "description": "Apple clang with the dependencies from Homebrew (MoltenVK for Vulkan; see the README)",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Darwin"
+      }
+    },
+    {
+      "name": "macos",
+      "displayName": "macOS Release (Ninja)",
+      "inherits": "macos-base",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/macos",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "macos-debug",
+      "displayName": "macOS Debug (Ninja)",
+      "inherits": "macos-base",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/macos-debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
+    },
+    {
+      "name": "xcode",
+      "displayName": "Xcode project",
+      "inherits": "macos-base",
+      "generator": "Xcode",
+      "binaryDir": "${sourceDir}/build/xcode"
     }
   ],
   "buildPresets": [
     { "name": "windows", "configurePreset": "windows" },
     { "name": "windows-debug", "configurePreset": "windows-debug" },
-    { "name": "vs2026", "configurePreset": "vs2026", "configuration": "Release" }
+    { "name": "vs2026", "configurePreset": "vs2026", "configuration": "Release" },
+    { "name": "macos", "configurePreset": "macos" },
+    { "name": "macos-debug", "configurePreset": "macos-debug" },
+    { "name": "xcode", "configurePreset": "xcode", "configuration": "Release" }
   ]
 }

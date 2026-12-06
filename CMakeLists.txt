@@ -12,6 +12,16 @@ find_package(Vulkan REQUIRED)
 find_package(ZLIB REQUIRED)
 find_package(Threads REQUIRED)
 find_package(glfw3 3.3 QUIET)
+if(APPLE AND NOT DEFINED OpenMP_ROOT)
+  # Apple's clang has no OpenMP runtime of its own; Homebrew's libomp is one, but it is
+  # keg-only (not linked into the Homebrew prefix), so point FindOpenMP at it.
+  foreach(dir /opt/homebrew/opt/libomp /usr/local/opt/libomp)
+    if(EXISTS ${dir}/include/omp.h)
+      set(OpenMP_ROOT ${dir})
+      break()
+    endif()
+  endforeach()
+endif()
 find_package(OpenMP QUIET COMPONENTS CXX)
 
 if(Vulkan_GLSLANG_VALIDATOR_EXECUTABLE)
@@ -86,6 +96,13 @@ if(MSVC)
     VS_DEBUGGER_COMMAND_ARGUMENTS "configs/simple_plate.ini")
 else()
   target_compile_options(finitecore PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
+endif()
+if(CMAKE_GENERATOR STREQUAL "Xcode")
+  # Xcode project: Run (Cmd-R) runs the simple plate from the repository folder.
+  set_target_properties(finitecore PROPERTIES
+    XCODE_GENERATE_SCHEME ON
+    XCODE_SCHEME_WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    XCODE_SCHEME_ARGUMENTS "configs/simple_plate.ini")
 endif()
 
 if(OpenMP_CXX_FOUND)
