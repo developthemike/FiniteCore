@@ -69,6 +69,29 @@ Release* configuration, or generate a solution with `cmake --preset vs2026` and
 open `build\vs2026\FiniteCore.slnx`; there F5 runs `configs/simple_plate.ini`
 (change it under *Project → Properties → Debugging*).
 
+### macOS
+
+Vulkan on a Mac is MoltenVK, which runs it on Metal. Homebrew has it and the
+other libraries; the compiler is Apple's clang, from Xcode or its Command Line
+Tools:
+
+```bash
+brew install cmake ninja molten-vk vulkan-loader vulkan-headers glslang glfw libomp
+
+cmake --preset macos                   # Release; macos-debug for a Debug build
+cmake --build --preset macos
+./build/macos/finitecore configs/simple_plate.ini
+```
+
+`libomp` gives the elasticity solver its threads (Apple's clang has no OpenMP
+runtime of its own); without it the build still works, on one thread. For
+Xcode, generate a project with `cmake --preset xcode` and open
+`build/xcode/FiniteCore.xcodeproj`; there Run (⌘R) runs
+`configs/simple_plate.ini` (change it under *Product → Scheme → Edit Scheme →
+Arguments*). The Xcode generator needs Xcode as the active developer directory:
+if `xcode-select -p` shows `/Library/Developer/CommandLineTools`, switch once
+with `sudo xcode-select -s /Applications/Xcode.app`.
+
 ## Run
 
 ```bash
@@ -86,7 +109,8 @@ open `build\vs2026\FiniteCore.slnx`; there F5 runs `configs/simple_plate.ini`
 ```
 
 On Windows the program is `.\build\windows\finitecore.exe` (or
-`build\vs2026\Release\finitecore.exe`); the options are the same.
+`build\vs2026\Release\finitecore.exe`), on macOS `./build/macos/finitecore`; the
+options are the same.
 
 Useful options:
 

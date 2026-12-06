@@ -153,7 +153,7 @@ DeviceInfo inspectDevice(VkPhysicalDevice dev, VkSurfaceKHR surface) {
     return info;
 }
 
-VkInstance createInstance(const std::vector<const char*>& exts, const std::vector<const char*>& layers) {
+VkInstance createInstance(std::vector<const char*> exts, const std::vector<const char*>& layers) {
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.pApplicationName = "FiniteCore";
     app.applicationVersion = VK_MAKE_API_VERSION(0, 0, 1, 0);
@@ -162,6 +162,12 @@ VkInstance createInstance(const std::vector<const char*>& exts, const std::vecto
     app.apiVersion = VK_API_VERSION_1_3;
 
     VkInstanceCreateInfo ci{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+    // Vulkan on macOS is MoltenVK, a "portability" driver (Vulkan on top of Metal): the
+    // loader only lists its devices to applications that ask for them.
+    if (hasInstanceExtension(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME)) {
+        exts.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
+        ci.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+    }
     ci.pApplicationInfo = &app;
     ci.enabledExtensionCount = static_cast<uint32_t>(exts.size());
     ci.ppEnabledExtensionNames = exts.data();
@@ -269,6 +275,9 @@ VulkanContext::VulkanContext(const Options& opt) {
 
     std::vector<const char*> devExts;
     if (surface != VK_NULL_HANDLE) devExts.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+    // A portability device (MoltenVK) must have this enabled. The name is spelled out
+    // because its macro lives in vulkan_beta.h.
+    if (hasDeviceExtension(physicalDevice, "VK_KHR_portability_subset")) devExts.push_back("VK_KHR_portability_subset");
 
     VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     dci.pNext = &f2;

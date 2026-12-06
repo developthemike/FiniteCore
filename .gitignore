@@ -5,5 +5,8 @@ build/
 .vs/
 CMakeUserPresets.json
 
+# macOS Finder
+.DS_Store
+
 # Generated simulation results (GIF, CSV, PNG, VTK)
 output/
