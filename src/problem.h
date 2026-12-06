@@ -20,7 +20,9 @@ struct Region {
 
 // heat: transient heat conduction (GPU time stepping).
 // elasticity: static linear elasticity, solved at every (pseudo-)time step.
-enum class Physics { Heat, Elasticity };
+// antenna: time-harmonic Maxwell equations around a rotationally symmetric
+// wire antenna in free space.
+enum class Physics { Heat, Elasticity, Antenna };
 
 struct MaterialDef {
     std::string name;
@@ -131,13 +133,33 @@ struct OutputDef {
     bool png = false, gif = true, vtk = false, csv = true;
     int width = 0, height = 600;
     double gifFps = 20.0;
+    double chartMiles = 10.0;  // antenna: the field-strength-vs-distance chart reaches this far (0 = none)
     std::vector<ProbeDef> probes;
+};
+
+// physics = antenna. The fields of an antenna that is rotationally symmetric
+// about the z axis are solved in the (rho, z) half-plane.
+struct AntennaDef {
+    std::string source = "gap";  // gap: a centre-fed wire dipole; hertzian: an ideal point dipole (exact check)
+    double frequency = 435e6;    // [Hz]
+    double power = 10.0;         // [W] delivered at the feed (gap)
+    double length = 0.0;         // [m] tip to tip (gap)
+    double radius = 0.001;       // [m] wire radius (gap); half-size of the box cut out around the point dipole (hertzian)
+    double gap = 0.002;          // [m] feed gap (gap)
+    double moment = 1.0;         // [A m] current x length of the point dipole (hertzian)
+    double limit = 0.0;          // [V/m rms] field-strength reference level to report the distance of; 0 = none
+    // [mesh]
+    double extent[2] = {1.5, 1.5};   // [m] region shown: rho <= extent[0], |z| <= extent[1]
+    double pml = 0.0;                // [m] absorbing layer around it; 0 = half a wavelength
+    double cellsPerWavelength = 12;  // cell size far from the wire
+    double growth = 1.25;            // size ratio of neighbouring cells going away from the wire
 };
 
 struct ProblemDef {
     std::string title;
     std::string configPath;
     Physics physics = Physics::Heat;
+    AntennaDef antenna;
     MeshDef mesh;
     MaterialDef baseMaterial;
     std::vector<MaterialDef> materials;  // applied in order over the base material
@@ -164,5 +186,7 @@ const char* colormapName(int index);
 const char* viewModeName(int mode);
 // Elasticity colour fields, in the order the window's `f` key cycles them.
 const std::vector<std::string>& elasticFieldNames();
+// Antenna colour fields, likewise.
+const std::vector<std::string>& antennaFieldNames();
 
 }  // namespace fc

@@ -224,6 +224,7 @@ int run(int argc, char** argv) {
     cfg.warnUnused();
     if (opt.noOutput) prob.output.png = prob.output.gif = prob.output.vtk = prob.output.csv = false;
 
+    if (prob.physics == Physics::Antenna) return runAntenna(opt, prob);
     const auto tSetup = Clock::now();
     const MeshDef& md = prob.mesh;
     Mesh mesh = buildMesh(md);

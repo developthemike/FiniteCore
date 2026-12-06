@@ -4,11 +4,14 @@ Transient heat conduction in **2D and 3D** with the **finite element method**,
 time-stepped on the GPU with **Vulkan compute** and animated live with **Vulkan
 graphics** – and **static linear elasticity** in 3D: the deflection and stresses
 of beams and other solids, with quadratic elements and an algebraic multigrid
-solver. Written in C++20.
+solver – and **antennas**: the time-harmonic electromagnetic field of a
+rotationally symmetric wire antenna, its impedance, pattern and field strength.
+Written in C++20.
 
 ```
 rho c dT/dt = div(k grad T) + Q     linear (P1) triangles in 2D, tetrahedra in 3D, theta-scheme in time
 -div sigma(u) = rho g               quadratic (P2) tetrahedra, sigma = lambda tr(eps) I + 2 mu eps
+curl curl E - k^2 E = -j w mu J     axisymmetric: one complex field H_phi(rho, z), quadratic triangles
 ```
 
 Everything is configured from a small INI file: geometry and mesh density,
@@ -25,6 +28,8 @@ expression in `x`, `y`, `z`, `t` and your own named constants.
 | ![banana](docs/banana.png) | ![turkey](docs/turkey.png) |
 | **Elasticity: `configs/ibeam.ini`** (`ibeam` mesh, von Mises stress) | **Elasticity: `configs/ibeam_cantilever.ini`** (displacement) |
 | ![steel I-beam](docs/ibeam.png) | ![I-beam cantilever](docs/ibeam_cantilever.png) |
+| **Antenna: `configs/antenna_dipole.ini`** (field strength, V/m) | **Antenna: the same dipole** (electric field lines, animated) |
+| ![70 cm dipole, field strength](docs/antenna_dipole.png) | ![70 cm dipole, field lines](docs/antenna_field_lines.png) |
 
 ## Build
 
@@ -54,6 +59,8 @@ The shaders are compiled to SPIR-V at build time and embedded in the binary.
 ./build/finitecore configs/verify_sine_3d.ini --headless    # compare against the exact solution
 ./build/finitecore configs/ibeam.ini                        # elasticity: a steel I-beam sagging under a floor load
 ./build/finitecore configs/verify_bending.ini --headless    # elasticity: the exact pure-bending solution
+./build/finitecore configs/antenna_dipole.ini               # antenna: a 70 cm band dipole at 10 W
+./build/finitecore configs/verify_hertzian.ini --headless   # antenna: the exact field of a point dipole
 ```
 
 Useful options:
@@ -75,7 +82,9 @@ In 3D also: **drag** to rotate · **scroll** to zoom · `v` cycle view mode
 (surface → clip → octant → slices) · `x`/`y`/`z` choose the cut axis · arrow
 keys move the cut · `Home` reset the view. Elasticity: `f` cycles the coloured
 field (von Mises, displacement, its components, the stress components) and `r`
-replays the load steps.
+replays the load steps. Antennas: `f` cycles the field strength (V/m or
+dBuV/m), the electric field lines, Ez, Erho and H; the RF cycle plays in
+`playback` seconds (2) and loops.
 
 ### Outputs (in `output/<config name>/` by default)
 
@@ -89,6 +98,15 @@ range of each displacement component, the largest |u| and von Mises stress, the
 total applied load and support reaction, and ux, uy, uz, von Mises at every
 probe (SI units: m, Pa, N); the VTK files carry the displacement vectors, the
 stress tensors and von Mises.
+
+Antennas are solved once (no time series) and write `field_strength.png` (V/m)
+and `field_strength_db.png` (dBuV/m), `range.png` and `range.csv` (field
+strength against distance in miles out to `chart_miles`), `animation.gif` (one RF period of the
+electric field lines, or of the animated field `[view]` shows), `pattern.csv`
+(directivity and far-field strength against the angle from the wire),
+`profile.csv` (field strength along the broadside against the far-field formula),
+`current.csv` (the current along the wire) and, with `vtk = true`, `field.vtu`
+(the complex fields on the half-plane).
 
 ## The simple cases
 
@@ -146,6 +164,41 @@ strips flat under the bottom flange, which stops the ends from rotating, and
 read 10.9 mm and 770 MPa at their edges – a different structure, not a worse
 solver.
 
+## Field strength around a 70 cm dipole
+
+`configs/antenna_dipole.ini` (antenna): a half-wave dipole for the 70 cm amateur
+band – a straight 2 mm wire cut to resonance at 435 MHz, 32.6 cm tip to tip
+(0.47 λ), fed at its centre across a 2 mm gap with 10 W, in free space (no
+ground, mast or feed line). The antenna is rotationally symmetric about its
+wire, so Maxwell's equations reduce exactly to one complex field H_φ in the
+(ρ, z) half-plane; the pictures show it mirrored about the wire, which is the
+thin vertical line in the middle.
+
+| | half-wave dipole theory | this model |
+|---|---|---|
+| feed impedance at resonance | ≈ 70–73 Ω (thin wire), resonant just short of λ/2 | 72.6 + j1.0 Ω at 0.473 λ |
+| directivity, half-power beamwidth | 2.15 dBi, 78° | 2.14 dBi, 78° |
+| directivity at 60° / 30° from the wire | 1.093 / 0.287 | 1.095 / 0.289 |
+| power | 10 W fed | 10.00 W radiated (far field of the computed current) |
+| field strength at 1 m broadside (rms) | far field sqrt(30 P D) / r = 22.2 V/m | 22.2 V/m |
+
+The feed takes 27.0 V and 0.371 A (rms). `limit` reports how far a field
+strength reaches; the config uses the ICNIRP general-public reference level at
+435 MHz, 1.375 √(f/MHz) = 28.7 V/m, which the field exceeds out to 0.77 m
+broadside (the single isoline in the V/m map). That level applies to the
+time-averaged exposure – a 50 % transmit duty cycle halves the power that counts
+– and to the undisturbed incident field: this is an idealised antenna in free
+space, not an RF exposure assessment. The default mesh (53 k unknowns, 2.3 s)
+agrees with one twice as fine to 1 Ω in impedance and 1.5 % in field strength.
+
+![field strength vs distance in miles](docs/antenna_range.png)
+
+Farther out, `range.png` follows the field strength in miles: the simulation out
+to the edge of its 1.5 m region, beyond it the free-space far field
+√(30 P D) / r broadside – 13.8 mV/m (82.8 dBuV/m) at 1 mile and 1.38 mV/m at 10
+miles. That is free space only: a real 70 cm path adds the ground reflection,
+terrain, buildings and the radio horizon, none of which this model contains.
+
 ## Configuration reference
 
 Values are expressions: `+ - * / % ^`, comparisons (`< <= > >= == !=` → 0/1),
@@ -195,6 +248,16 @@ The 2D model is per unit depth (`thickness = 1`), or a plate of given thickness
 with in-plane conduction: `power` is then total watts, edge `flux`/`h` act on the
 edge face (length × thickness) and `[faces]` adds convection on both large faces.
 In 3D everything is volumetric and the faces of the box carry the boundary conditions.
+
+With `physics = antenna` the sections are:
+
+| Section | Keys (default) |
+|---|---|
+| `[antenna]` | `frequency` [Hz] — required · `source` = `gap` (a centre-fed wire: `power` [W] and `length` [m] required, `radius` (1 mm), `gap` (2 × radius)) / `hertzian` (an ideal point dipole for checking: `moment` = I·dl (1 A m), `radius` = half-size of the box the exact field is imposed on (λ/20)) · `limit` (0; V/m rms: report how far the field strength exceeds it, and draw it as the isoline of the V/m map) |
+| `[mesh]` | `size = rho, z` (2 λ, 2 λ): the region shown, out to ρ from the wire and up to ±z from the feed · `pml` (λ/2): the absorbing layer around it · `cells_per_wavelength` (12): refines the whole mesh – the far cells are λ/12, the cells at the wire and the grading follow · `growth` (1.25) |
+| `[view]` | as above, plus `field` = strength / strength_db / field_lines / ez / erho / hphi (strength_db); `contours` = auto (every 10 dB, the limit, or 24 field lines) or a count; `playback` = seconds per RF period (2) |
+| `[output]` | as above; `png` (true) writes the two field-strength maps and the range chart · `chart_miles` (10; 0 = none): the range chart and `range.csv` reach this far |
+| `[probes]` | `name = rho, z` — field strength (rms) printed for each |
 
 With a consistent mass matrix, a sudden temperature jump on a very coarse mesh
 can undershoot slightly (e.g. 19.8 °C next to a 20 °C boundary); `mass = lumped`
@@ -303,6 +366,31 @@ use the undeformed positions, so a cut stays at the same material section. The
 sharp edges of the shape outline the deformed solid, and faintly the undeformed
 one.
 
+**Antennas (`src/antenna.cpp`, `src/antenna_app.cpp`).** For a wire along z the
+time-harmonic fields (e^{jωt}) have only H_φ, E_ρ and E_z, and Maxwell's equations
+reduce to ∂/∂ρ((1/ρ) ∂(ρH)/∂ρ) + ∂²H/∂z² + k²H = 0 for H = H_φ(ρ, z). Its weak
+form, ∫ (1/ρ)(ρH)_ρ(ρv)_ρ + ρ H_z v_z − k²ρ H v dA = ∫ ρ v jωε E_t ds, takes the
+boundary conditions naturally: the wire, cut out of the mesh as a perfect
+conductor, needs nothing (E_t = 0), the feed is a delta gap that imposes
+E_t = V/gap across it, H = 0 on the axis, and a perfectly matched layer
+(complex stretching of ρ and z, σ ∝ t², 10⁻⁶ round-trip reflection) absorbs the
+outgoing waves. The mesh is a graded grid with lines on the wire's surface, the
+gap and the tips, quadratic triangles, the diagonals mirrored about the feed.
+One lesson in it: the field next to a thin wire goes as 1/ρ, and with a first
+cell as wide as the radius the polynomials cannot follow it – the wire's current
+dies away within centimetres of the feed and the impedance comes out as 4 − j1315 Ω
+instead of 72 Ω. The radial lines are therefore log-uniform from the wire out to
+ten radii (every cell the same small ratio), then grow by `growth`. Triangles
+touching the axis at one vertex are integrated with a Duffy rule, whose Jacobian
+cancels the 1/ρ. The complex symmetric system (not Hermitian, indefinite) is
+solved directly: unknowns numbered row by row across the narrow side of the grid,
+a banded L D Lᵀ without pivoting (the layer leaves no real resonance). The
+solution is scaled so the feed delivers `power`; E comes from the gradient of H
+at the vertices. The far field follows from the current on the wire, I = 2πa H,
+through the radiation integral – an independent check, since its power must
+equal the power fed in – and so does the Poynting flux through the region's
+boundary.
+
 ## Verification and performance
 
 Measured on an Intel Arc A550M (discrete), Mesa ANV driver.
@@ -399,6 +487,25 @@ aggregation alone. The 280 k-unknown
 cantilever takes 128 iterations and ~5 s. Every solve checks equilibrium: the
 support reactions match the applied load to ~10⁻⁹.
 
+### Antennas
+
+**Point dipole** (`verify_hertzian.ini`): the exact field of an ideal dipole,
+H_φ = jkp/(4πr) (1 + 1/(jkr)) sin θ e^{−jkr}, imposed on a small cylinder around it (5 cm radius, 10 cm tall),
+solved everywhere else out to 1.5 λ and through the absorbing layer. Any
+reflection from the layer, or error near the axis, would show here:
+
+| `cells_per_wavelength` | 6 | 12 | 24 | 48 |
+|---|---|---|---|---|
+| max \|H − H_exact\| / \|H_exact\| over the region | 4.8 % | 1.4 % | 0.42 % | 0.11 % |
+| rms of the same | 0.89 % | 0.17 % | 0.033 % | 0.0062 % |
+| power out of the region vs. η(kp)²/(12π) | +7.9 % | +2.7 % | +0.78 % | +0.19 % |
+
+**Dipole** (`antenna_dipole.ini`): see [above](#field-strength-around-a-70-cm-dipole);
+the radiated power equals the fed power to 0.1 % at every mesh, the impedance
+moves by 1 Ω from 12 to 24 cells per wavelength (72.6 + j1.0 → 72.7 + j2.0 Ω),
+the field strength at 1 m by 1.4 %. The 53 k-unknown solve (band 360) takes 2 s;
+202 k unknowns 12 s.
+
 ## Layout
 
 ```
@@ -406,6 +513,7 @@ configs/            example problems: simple_plate, heat_spreader, verify_sine (
                     cube_3d, heat_sink_3d, banana, turkey,
                     verify_sine_3d, verify_tube, verify_hollow_tube (3D)
                     ibeam, ibeam_cantilever, verify_bending (3D elasticity)
+                    antenna_dipole, verify_hertzian (antennas)
 shaders/            compute kernels (CG, explicit step) and render shaders
 src/
   main.cpp          CLI, heat: window loop, headless loop, summary
@@ -421,6 +529,8 @@ src/
   sparse.*, amg.*   CSR kernels (OpenMP), smoothed-aggregation AMG, PCG
   elastic_app.cpp   elasticity front end: load steps, summary, pictures, window
   elastic_output.*  elasticity CSV and VTK writers
+  antenna.*         axisymmetric time-harmonic Maxwell: graded mesh, PML, banded complex solver
+  antenna_app.cpp   antenna front end: summary, CSV, field maps, animation, window
   renderer.*, presenter.*   Vulkan rendering (2D map, 3D scene with cuts, deformed shapes), swapchain
   output.*, image_io.*      CSV, VTK, PNG, GIF writers
 ```
@@ -440,6 +550,10 @@ src/
   breakpoints with a solid mask carries over directly to channels, tees and box
   sections), root fillets, compression-only supports, natural frequencies, and a
   mixed-precision GPU V-cycle under the double-precision CG.
+* Antennas: a ground plane (a monopole is half of this mesh with E_t = 0 on
+  z = 0), loading coils and other rotationally symmetric shapes; antennas that
+  are not rotationally symmetric need the 3D vector wave equation (edge
+  elements).
 
 ## AI-assisted development
 

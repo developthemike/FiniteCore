@@ -62,5 +62,7 @@ void applyNavigation(WindowInput& input, View3D& view, const View3D& configView,
 
 // The static elasticity front end (physics = elasticity).
 int runElasticity(const Options& opt, const ProblemDef& prob, const Mesh& mesh);
+// The antenna front end (physics = antenna); it builds its own mesh.
+int runAntenna(const Options& opt, const ProblemDef& prob);
 
 }  // namespace fc
