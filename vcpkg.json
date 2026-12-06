@@ -1,0 +1,18 @@
+{
+  "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
+  "name": "finitecore",
+  "version": "0.1.0",
+  "description": "Finite element heat conduction and elasticity, solved and drawn with Vulkan",
+  "builtin-baseline": "0e54c56a29db185d784a3afeb864b8ca822c1866",
+  "dependencies": [
+    "vulkan-headers",
+    "vulkan-loader",
+    {
+      "name": "glslang",
+      "host": true,
+      "features": [ "tools" ]
+    },
+    "zlib",
+    "glfw3"
+  ]
+}

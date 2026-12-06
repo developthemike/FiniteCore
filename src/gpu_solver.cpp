@@ -21,7 +21,11 @@ constexpr uint32_t kWorkgroupSize = 256;  // must match WG_SIZE in common.glsl
 constexpr uint32_t kMaxGroups = 256;      // must match MAX_GROUPS
 constexpr uint32_t kBindings = 15;
 
-std::vector<float> toFloat(const std::vector<double>& v) { return std::vector<float>(v.begin(), v.end()); }
+std::vector<float> toFloat(const std::vector<double>& v) {
+    std::vector<float> f(v.size());
+    std::transform(v.begin(), v.end(), f.begin(), [](double d) { return static_cast<float>(d); });
+    return f;
+}
 
 void computeBarrier(VkCommandBuffer cmd) {
     memoryBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,

@@ -104,7 +104,7 @@ void writeVtu(const std::string& path, const Mesh& m, const std::vector<float>& 
     std::fprintf(f, "        </DataArray>\n      </Points>\n      <Cells>\n");
     std::fprintf(f, "        <DataArray type=\"Int32\" Name=\"connectivity\" format=\"ascii\">\n");
     for (size_t e = 0; e < ne; ++e) {
-        for (int k = 0; k < npc; ++k) std::fprintf(f, k ? " %u" : "%u", m.cells[e * npc + k]);
+        for (int j = 0; j < npc; ++j) std::fprintf(f, j ? " %u" : "%u", m.cells[e * npc + j]);
         std::fputc('\n', f);
     }
     std::fprintf(f, "        </DataArray>\n        <DataArray type=\"Int32\" Name=\"offsets\" format=\"ascii\">\n");

@@ -13,6 +13,10 @@
 #include <string>
 #include <vector>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 #include "app.h"
 #include "config.h"
 #include "cpu_solver.h"
@@ -30,6 +34,17 @@
 using namespace fc;
 
 namespace {
+
+#ifdef _WIN32
+// Text is UTF-8 (a config's unit can be °F): switch the console to it while we run.
+struct Utf8Console {
+    UINT old = GetConsoleOutputCP();
+    Utf8Console() { SetConsoleOutputCP(CP_UTF8); }
+    ~Utf8Console() {
+        if (old != 0) SetConsoleOutputCP(old);
+    }
+} utf8Console;
+#endif
 
 using Clock = std::chrono::steady_clock;
 double since(Clock::time_point t) { return std::chrono::duration<double>(Clock::now() - t).count(); }
@@ -289,7 +304,8 @@ int run(int argc, char** argv) {
         ColorRange range;
         range.init(prob.view, sys.T0);
         const View3D configView = initialView(prob, mesh);
-        std::vector<float> Th(sys.T0.begin(), sys.T0.end());
+        std::vector<float> Th(sys.T0.size());
+        std::transform(sys.T0.begin(), sys.T0.end(), Th.begin(), [](double v) { return static_cast<float>(v); });
         std::vector<uint8_t> rgba;
         FieldStats stats = computeStats(Th, sys.lumpedMass);
         double maxRefDiff = 0.0;
