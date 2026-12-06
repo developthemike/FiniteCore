@@ -109,4 +109,16 @@ struct IBeamSpec {
 };
 Mesh makeIBeamMesh(const IBeamSpec& spec);
 
+// A 2D mesh on a tensor-product grid with arbitrary (increasing) line
+// positions xs and ys. Every cell (i, j) for which solid(i, j) holds is cut
+// into two triangles, the diagonal mirrored about y = mirrorY so the mesh is
+// symmetric about that line. Every cell edge on the outside of the solid
+// cells becomes a boundary edge; sideOf(xm, ym, nx, ny) picks its side (an
+// index into sideNames) from its midpoint and outward normal. Nodes are
+// numbered row by row (y outer).
+Mesh makeGridMesh2D(const std::vector<double>& xs, const std::vector<double>& ys,
+                    const std::function<bool(int, int)>& solid, double mirrorY,
+                    const std::vector<std::string>& sideNames,
+                    const std::function<int(double, double, double, double)>& sideOf);
+
 }  // namespace fc

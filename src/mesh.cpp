@@ -436,6 +436,60 @@ Mesh makeTubeMesh(const TubeSpec& t) {
     return m;
 }
 
+Mesh makeGridMesh2D(const std::vector<double>& xs, const std::vector<double>& ys,
+                    const std::function<bool(int, int)>& solid, double mirrorY,
+                    const std::vector<std::string>& sideNames,
+                    const std::function<int(double, double, double, double)>& sideOf) {
+    const int nx = static_cast<int>(xs.size()) - 1, ny = static_cast<int>(ys.size()) - 1;
+    if (nx < 1 || ny < 1) throw std::runtime_error("grid mesh: needs at least one cell each way");
+    auto inside = [&](int i, int j) { return i >= 0 && j >= 0 && i < nx && j < ny && solid(i, j); };
+    std::vector<int64_t> id(static_cast<size_t>(nx + 1) * (ny + 1), -1);
+    Mesh m;
+    m.dim = 2;
+    for (int j = 0; j <= ny; ++j)
+        for (int i = 0; i <= nx; ++i)
+            if (inside(i, j) || inside(i - 1, j) || inside(i, j - 1) || inside(i - 1, j - 1)) {
+                id[static_cast<size_t>(j) * (nx + 1) + i] = static_cast<int64_t>(m.x.size());
+                m.x.push_back(xs[i]);
+                m.y.push_back(ys[j]);
+                m.z.push_back(0.0);
+            }
+    auto node = [&](int i, int j) { return static_cast<uint32_t>(id[static_cast<size_t>(j) * (nx + 1) + i]); };
+    for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i) {
+            if (!inside(i, j)) continue;
+            const uint32_t n00 = node(i, j), n10 = node(i + 1, j), n01 = node(i, j + 1), n11 = node(i + 1, j + 1);
+            if (0.5 * (ys[j] + ys[j + 1]) >= mirrorY) {
+                m.cells.insert(m.cells.end(), {n00, n10, n11, n00, n11, n01});
+            } else {
+                m.cells.insert(m.cells.end(), {n00, n10, n01, n10, n11, n01});
+            }
+        }
+    auto edge = [&](uint32_t a, uint32_t b, double nxo, double nyo) {
+        const double xm = 0.5 * (m.x[a] + m.x[b]), ym = 0.5 * (m.y[a] + m.y[b]);
+        const int side = sideOf(xm, ym, nxo, nyo);
+        if (side < 0 || side >= static_cast<int>(sideNames.size()))
+            throw std::runtime_error("grid mesh: no side for a boundary edge");
+        m.boundary.push_back({{a, b, 0}, side});
+    };
+    for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i) {
+            if (!inside(i, j)) continue;
+            if (!inside(i - 1, j)) edge(node(i, j + 1), node(i, j), -1.0, 0.0);
+            if (!inside(i + 1, j)) edge(node(i + 1, j), node(i + 1, j + 1), 1.0, 0.0);
+            if (!inside(i, j - 1)) edge(node(i, j), node(i + 1, j), 0.0, -1.0);
+            if (!inside(i, j + 1)) edge(node(i + 1, j + 1), node(i, j + 1), 0.0, 1.0);
+        }
+    m.sideNames = sideNames;
+    m.xmin = xs.front();
+    m.xmax = xs.back();
+    m.ymin = ys.front();
+    m.ymax = ys.back();
+    m.boxShaped = false;
+    m.description = "graded grid " + std::to_string(nx) + " x " + std::to_string(ny) + " cells";
+    return m;
+}
+
 Mesh makeIBeamMesh(const IBeamSpec& s) {
     const double L = s.length, h = s.height, b = s.width, tw = s.web, tf = s.flange;
     if (!(L > 0) || !(h > 0) || !(b > 0) || !(tw > 0) || !(tf > 0))

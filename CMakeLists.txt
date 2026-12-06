@@ -64,6 +64,9 @@ add_executable(finitecore
   src/elasticity.cpp
   src/elastic_output.cpp
   src/elastic_app.cpp
+  src/antenna.cpp
+  src/antenna_app.cpp
+  src/chart.cpp
   ${SHADER_HEADERS})
 target_include_directories(finitecore PRIVATE src ${CMAKE_CURRENT_BINARY_DIR}/generated)
 target_link_libraries(finitecore PRIVATE Vulkan::Vulkan ZLIB::ZLIB Threads::Threads)
