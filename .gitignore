@@ -1,5 +1,9 @@
 # Build artifacts
 build/
 
+# Visual Studio and local CMake presets
+.vs/
+CMakeUserPresets.json
+
 # Generated simulation results (GIF, CSV, PNG, VTK)
 output/

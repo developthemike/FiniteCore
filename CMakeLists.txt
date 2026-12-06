@@ -70,8 +70,20 @@ add_executable(finitecore
   ${SHADER_HEADERS})
 target_include_directories(finitecore PRIVATE src ${CMAKE_CURRENT_BINARY_DIR}/generated)
 target_link_libraries(finitecore PRIVATE Vulkan::Vulkan ZLIB::ZLIB Threads::Threads)
+if(WIN32)
+  # UTF-8 as the process code page: argv, fopen and ifstream take UTF-8 paths.
+  target_sources(finitecore PRIVATE src/finitecore.manifest)
+  target_compile_definitions(finitecore PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+endif()
 if(MSVC)
-  target_compile_options(finitecore PRIVATE /W4)
+  # /utf-8: sources and string literals are UTF-8; /Zc:__cplusplus: report the real
+  # language version; /Zc:preprocessor: the standard preprocessor (for _Pragma).
+  target_compile_options(finitecore PRIVATE /W4 /utf-8 /permissive- /Zc:__cplusplus /Zc:preprocessor)
+  # Visual Studio solution: F5 runs the simple plate from the repository folder.
+  set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT finitecore)
+  set_target_properties(finitecore PROPERTIES
+    VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    VS_DEBUGGER_COMMAND_ARGUMENTS "configs/simple_plate.ini")
 else()
   target_compile_options(finitecore PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
 endif()

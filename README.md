@@ -47,6 +47,28 @@ cmake --build build -j
 
 The shaders are compiled to SPIR-V at build time and embedded in the binary.
 
+### Windows
+
+Visual Studio 2026 (Community is fine) with the **Desktop development with
+C++** workload has everything else: CMake, Ninja and vcpkg come with it, and on
+the first configure vcpkg builds the libraries listed in `vcpkg.json` – the
+Vulkan headers and loader, glslang, zlib and GLFW (a few minutes once, cached
+after that). The GPU driver provides Vulkan; the Vulkan SDK is not needed.
+
+In a **Developer PowerShell for VS 2026**:
+
+```powershell
+cmake --preset windows                 # Release; windows-debug for a Debug build
+cmake --build --preset windows
+.\build\windows\finitecore.exe configs\simple_plate.ini
+```
+
+The DLLs the program needs are copied next to `finitecore.exe`. To work in the
+IDE, either open the folder (*File → Open → Folder*) and pick the *Windows x64
+Release* configuration, or generate a solution with `cmake --preset vs2026` and
+open `build\vs2026\FiniteCore.slnx`; there F5 runs `configs/simple_plate.ini`
+(change it under *Project → Properties → Debugging*).
+
 ## Run
 
 ```bash
@@ -62,6 +84,9 @@ The shaders are compiled to SPIR-V at build time and embedded in the binary.
 ./build/finitecore configs/antenna_dipole.ini               # antenna: a 70 cm band dipole at 10 W
 ./build/finitecore configs/verify_hertzian.ini --headless   # antenna: the exact field of a point dipole
 ```
+
+On Windows the program is `.\build\windows\finitecore.exe` (or
+`build\vs2026\Release\finitecore.exe`); the options are the same.
 
 Useful options:
 
@@ -509,6 +534,8 @@ the field strength at 1 m by 1.4 %. The 53 k-unknown solve (band 360) takes 2 s;
 ## Layout
 
 ```
+CMakePresets.json   Windows builds: MSVC with Ninja or a Visual Studio solution
+vcpkg.json          the libraries vcpkg builds for Windows
 configs/            example problems: simple_plate, heat_spreader, verify_sine (2D)
                     cube_3d, heat_sink_3d, banana, turkey,
                     verify_sine_3d, verify_tube, verify_hollow_tube (3D)

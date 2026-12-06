@@ -247,9 +247,12 @@ int runElasticity(const Options& opt, const ProblemDef& prob, const Mesh& mesh) 
             s.t = t;
             s.step = k;
             s.iterations = st.iterations;
-            s.u.assign(u.begin(), u.begin() + 3 * nv);
+            const auto toFloat = [](double v) { return static_cast<float>(v); };
+            s.u.resize(3 * nv);
+            std::transform(u.begin(), u.begin() + 3 * nv, s.u.begin(), toFloat);
             vertexStresses(em, mesh, u, sigma);
-            s.stress.assign(sigma.begin(), sigma.end());
+            s.stress.resize(sigma.size());
+            std::transform(sigma.begin(), sigma.end(), s.stress.begin(), toFloat);
             for (int c = 0; c < 3; ++c) {
                 s.umin[c] = s.umax[c] = u[c];
                 for (size_t a = 0; a < en.numNodes; ++a) {

@@ -328,7 +328,7 @@ Amg::Amg(const CsrMatrix& A0, int blockSize, const std::vector<double>& nullspac
         for (size_t i = 0; i < nc; ++i) {
             if (Ac.diagonal(i) > 1e-13 * dmax) continue;
             fixedC[i] = 1;
-            for (uint64_t k = Ac.ptr[i]; k < Ac.ptr[i + 1]; ++k) Ac.val[k] = Ac.col[k] == i ? 1.0 : 0.0;
+            for (uint64_t e = Ac.ptr[i]; e < Ac.ptr[i + 1]; ++e) Ac.val[e] = Ac.col[e] == i ? 1.0 : 0.0;
         }
 
         lv.P = std::move(P);
