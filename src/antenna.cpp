@@ -42,40 +42,6 @@ std::string fmt(const char* f, double v) {
     return buf;
 }
 
-// Grid lines from a to b: cells of size ha next to a and hb next to b,
-// growing by the factor q towards the middle, at most hmax.
-std::vector<double> gradedLine(double a, double b, double ha, double hb, double hmax, double q) {
-    const double L = b - a;
-    std::vector<double> left, right;
-    for (double h = std::min(ha, hmax); h < hmax * (1.0 - 1e-9); h *= q) left.push_back(h);
-    for (double h = std::min(hb, hmax); h < hmax * (1.0 - 1e-9); h *= q) right.push_back(h);
-    auto sum = [](const std::vector<double>& v) {
-        double s = 0.0;
-        for (double h : v) s += h;
-        return s;
-    };
-    while (sum(left) + sum(right) > L && !(left.empty() && right.empty())) {
-        if (right.empty() || (!left.empty() && left.back() >= right.back())) {
-            left.pop_back();
-        } else {
-            right.pop_back();
-        }
-    }
-    std::vector<double> sizes = left;
-    const double rest = L - sum(left) - sum(right);
-    const double neighbour = std::max(left.empty() ? 0.0 : left.back(), right.empty() ? 0.0 : right.back());
-    const int middle = static_cast<int>(std::ceil(rest / hmax - 1e-9));
-    if (middle > 1 || rest > 0.5 * neighbour)  // a middle part of cells of at most hmax
-        for (int i = 0; i < std::max(middle, 1); ++i) sizes.push_back(rest / std::max(middle, 1));
-    sizes.insert(sizes.end(), right.rbegin(), right.rend());
-    double total = sum(sizes);  // a sliver left over is spread over all cells instead
-    std::vector<double> pts{a};
-    double x = a;
-    for (double h : sizes) pts.push_back(x += h * L / total);
-    pts.back() = b;
-    return pts;
-}
-
 // The perfectly matched layer: rho -> rho~ = rho - (j/k) int sigma, likewise
 // z, with sigma = sigma_max t^2 over the layer (t = 0..1 across it).
 struct Stretch {

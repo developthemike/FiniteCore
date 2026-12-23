@@ -20,8 +20,8 @@ struct Region {
 
 // heat: transient heat conduction (GPU time stepping).
 // elasticity: static linear elasticity, solved at every (pseudo-)time step.
-// antenna: time-harmonic Maxwell equations around a rotationally symmetric
-// wire antenna in free space.
+// antenna: time-harmonic Maxwell equations around a wire antenna in free
+// space: a rotationally symmetric one, or a Yagi.
 enum class Physics { Heat, Elasticity, Antenna };
 
 struct MaterialDef {
@@ -137,22 +137,40 @@ struct OutputDef {
     std::vector<ProbeDef> probes;
 };
 
+// One element of a Yagi: a straight rod across the boom, centred on it.
+struct ElementDef {
+    std::string name;
+    double position = 0.0;  // [m] along the boom; forward is +
+    double length = 0.0;    // [m] tip to tip
+    double radius = 0.0;    // [m]
+    bool feed = false;      // the driven element, fed across a gap at its centre
+};
+
 // physics = antenna. The fields of an antenna that is rotationally symmetric
-// about the z axis are solved in the (rho, z) half-plane.
+// about the z axis are solved in the (rho, z) half-plane; a Yagi is solved for
+// the currents along its elements.
 struct AntennaDef {
-    std::string source = "gap";  // gap: a centre-fed wire dipole; hertzian: an ideal point dipole (exact check)
-    double frequency = 435e6;    // [Hz]
-    double power = 10.0;         // [W] delivered at the feed (gap)
+    std::string source = "gap";  // gap: a centre-fed wire dipole; hertzian: an ideal point dipole (exact check); yagi
+    double frequency = 435e6;    // [Hz]; yagi: the transmit frequency
+    double power = 10.0;         // [W] delivered at the feed (gap, yagi)
     double length = 0.0;         // [m] tip to tip (gap)
     double radius = 0.001;       // [m] wire radius (gap); half-size of the box cut out around the point dipole (hertzian)
-    double gap = 0.002;          // [m] feed gap (gap)
+    double gap = 0.002;          // [m] feed gap (gap, yagi)
     double moment = 1.0;         // [A m] current x length of the point dipole (hertzian)
     double limit = 0.0;          // [V/m rms] field-strength reference level to report the distance of; 0 = none
+    // yagi
+    std::vector<ElementDef> elements;  // from the rear to the front of the boom
+    double receive = 0.0;              // [Hz] the receive frequency
+    double impedance = 50.0;           // [ohm] feed line and radio: the reference of the SWR, the load when receiving
+    double conductivity = 0.0;         // [S/m] of the elements; 0 = perfect conductor
+    double signal = 1e-6;              // [V/m rms] strength of the wave received from the front
+    double sweep[2] = {0.0, 0.0};      // [Hz] range of the frequency sweep
     // [mesh]
     double extent[2] = {1.5, 1.5};   // [m] region shown: rho <= extent[0], |z| <= extent[1]
     double pml = 0.0;                // [m] absorbing layer around it; 0 = half a wavelength
-    double cellsPerWavelength = 12;  // cell size far from the wire
+    double cellsPerWavelength = 12;  // cell size far from the wire; yagi: of the longest cells along the elements
     double growth = 1.25;            // size ratio of neighbouring cells going away from the wire
+    double region[4] = {0, 0, 0, 0};  // [m] yagi, region shown: x0, y0, x1, y1 (along the boom, along the elements)
 };
 
 struct ProblemDef {
@@ -186,7 +204,8 @@ const char* colormapName(int index);
 const char* viewModeName(int mode);
 // Elasticity colour fields, in the order the window's `f` key cycles them.
 const std::vector<std::string>& elasticFieldNames();
-// Antenna colour fields, likewise.
+// Antenna colour fields, likewise: of the rotationally symmetric antennas and of the Yagi.
 const std::vector<std::string>& antennaFieldNames();
+const std::vector<std::string>& yagiFieldNames();
 
 }  // namespace fc
