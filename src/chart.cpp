@@ -42,6 +42,33 @@ void Canvas::line(double x0, double y0, double x1, double y1, double width, cons
         }
 }
 
+void Canvas::curve(const std::vector<std::array<double, 2>>& points, double width, const Color c, double alpha,
+                   double dash) {
+    const double half = 0.5 * width;
+    std::vector<float> cover(static_cast<size_t>(w_) * h_, 0.0f);  // of every pixel, by the segment nearest to it
+    double before = 0.0;                                           // length of the curve up to the segment
+    for (size_t i = 1; i < points.size(); ++i) {
+        const double x0 = points[i - 1][0], y0 = points[i - 1][1], x1 = points[i][0], y1 = points[i][1];
+        const double dx = x1 - x0, dy = y1 - y0, len2 = dx * dx + dy * dy, len = std::sqrt(len2);
+        const int xa = std::max(0, static_cast<int>(std::floor(std::min(x0, x1) - half - 1)));
+        const int xb = std::min(w_ - 1, static_cast<int>(std::ceil(std::max(x0, x1) + half + 1)));
+        const int ya = std::max(0, static_cast<int>(std::floor(std::min(y0, y1) - half - 1)));
+        const int yb = std::min(h_ - 1, static_cast<int>(std::ceil(std::max(y0, y1) + half + 1)));
+        for (int y = ya; y <= yb; ++y)
+            for (int x = xa; x <= xb; ++x) {
+                const double px = x + 0.5, py = y + 0.5;
+                const double t = len2 > 0 ? std::clamp(((px - x0) * dx + (py - y0) * dy) / len2, 0.0, 1.0) : 0.0;
+                if (dash > 0 && std::fmod(before + t * len, 2.0 * dash) > dash) continue;
+                const double d = std::hypot(px - (x0 + t * dx), py - (y0 + t * dy));
+                float& cv = cover[static_cast<size_t>(y) * w_ + x];
+                cv = std::max(cv, static_cast<float>(std::clamp(half + 0.5 - d, 0.0, 1.0)));
+            }
+        before += len;
+    }
+    for (int y = 0; y < h_; ++y)
+        for (int x = 0; x < w_; ++x) blend(x, y, c, alpha * cover[static_cast<size_t>(y) * w_ + x]);
+}
+
 void Canvas::fill(double x0, double y0, double x1, double y1, const Color c, double alpha) {
     const int xa = std::max(0, static_cast<int>(std::lround(x0))), xb = std::min(w_, static_cast<int>(std::lround(x1)));
     const int ya = std::max(0, static_cast<int>(std::lround(y0))), yb = std::min(h_, static_cast<int>(std::lround(y1)));

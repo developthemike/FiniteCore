@@ -5,13 +5,14 @@ time-stepped on the GPU with **Vulkan compute** and animated live with **Vulkan
 graphics** – and **static linear elasticity** in 3D: the deflection and stresses
 of beams and other solids, with quadratic elements and an algebraic multigrid
 solver – and **antennas**: the time-harmonic electromagnetic field of a
-rotationally symmetric wire antenna, its impedance, pattern and field strength.
-Written in C++20.
+rotationally symmetric wire antenna or a Yagi, its impedance, pattern and field
+strength. Written in C++20.
 
 ```
 rho c dT/dt = div(k grad T) + Q     linear (P1) triangles in 2D, tetrahedra in 3D, theta-scheme in time
 -div sigma(u) = rho g               quadratic (P2) tetrahedra, sigma = lambda tr(eps) I + 2 mu eps
 curl curl E - k^2 E = -j w mu J     axisymmetric: one complex field H_phi(rho, z), quadratic triangles
+E_applied = j w A(I) + grad V(I)    Yagi: the currents I on its elements, quadratic line elements
 ```
 
 Everything is configured from a small INI file: geometry and mesh density,
@@ -30,6 +31,8 @@ expression in `x`, `y`, `z`, `t` and your own named constants.
 | ![steel I-beam](docs/ibeam.png) | ![I-beam cantilever](docs/ibeam_cantilever.png) |
 | **Antenna: `configs/antenna_dipole.ini`** (field strength, V/m) | **Antenna: the same dipole** (electric field lines, animated) |
 | ![70 cm dipole, field strength](docs/antenna_dipole.png) | ![70 cm dipole, field lines](docs/antenna_field_lines.png) |
+| **Antenna: `configs/antenna_yagi.ini`** (2 m Yagi transmitting on 144.49 MHz, field strength) | **Antenna: the same Yagi** receiving on 145.80 MHz (electric field, animated) |
+| ![2 m Yagi transmitting, field strength](docs/antenna_yagi.png) | ![2 m Yagi receiving a wave from the front](docs/antenna_yagi_receive.png) |
 
 ## Build
 
@@ -105,7 +108,9 @@ with `sudo xcode-select -s /Applications/Xcode.app`.
 ./build/finitecore configs/ibeam.ini                        # elasticity: a steel I-beam sagging under a floor load
 ./build/finitecore configs/verify_bending.ini --headless    # elasticity: the exact pure-bending solution
 ./build/finitecore configs/antenna_dipole.ini               # antenna: a 70 cm band dipole at 10 W
+./build/finitecore configs/antenna_yagi.ini                 # antenna: a 2 m Yagi, transmit 144.49 / receive 145.80 MHz
 ./build/finitecore configs/verify_hertzian.ini --headless   # antenna: the exact field of a point dipole
+./build/finitecore configs/verify_yagi_nbs.ini --headless   # antenna: a Yagi whose gain and pattern were measured
 ```
 
 On Windows the program is `.\build\windows\finitecore.exe` (or
@@ -132,8 +137,9 @@ In 3D also: **drag** to rotate · **scroll** to zoom · `v` cycle view mode
 keys move the cut · `Home` reset the view. Elasticity: `f` cycles the coloured
 field (von Mises, displacement, its components, the stress components) and `r`
 replays the load steps. Antennas: `f` cycles the field strength (V/m or
-dBuV/m), the electric field lines, Ez, Erho and H; the RF cycle plays in
-`playback` seconds (2) and loops.
+dBuV/m), the electric field lines, Ez, Erho and H – for a Yagi the field
+strength, E along the elements and H while transmitting, and E while
+receiving; the RF cycle plays in `playback` seconds (2) and loops.
 
 ### Outputs (in `output/<config name>/` by default)
 
@@ -156,6 +162,14 @@ electric field lines, or of the animated field `[view]` shows), `pattern.csv`
 `profile.csv` (field strength along the broadside against the far-field formula),
 `current.csv` (the current along the wire) and, with `vtk = true`, `field.vtu`
 (the complex fields on the half-plane).
+
+A Yagi has two frequencies, and its files show both: `pattern.png` and
+`pattern.csv` (the gain all around, along and across the elements),
+`sweep.png` and `sweep.csv` (SWR, gain and front-to-back ratio against
+frequency; the CSV also has the impedance), `current.csv` (the currents on the
+elements), and one RF period of the electric field in `animation_transmit.gif`
+and `animation_receive.gif`. The other files are as above: the field-strength
+maps and `field.vtu` in the plane of the elements, `range.*` to the front.
 
 ## The simple cases
 
@@ -248,6 +262,62 @@ to the edge of its 1.5 m region, beyond it the free-space far field
 miles. That is free space only: a real 70 cm path adds the ground reflection,
 terrain, buildings and the radio horizon, none of which this model contains.
 
+## A 2 m Yagi: transmit on 144.49 MHz, receive on 145.80 MHz
+
+`configs/antenna_yagi.ini` (antenna): a hand-held 3-element Yagi that transmits
+5 W on 144.49 MHz and receives on 145.80 MHz. The pair is the FM voice channel
+of the International Space Station
+([ARISS](https://ariss.org/contact-the-iss.html): up on 144.49 MHz in the
+Americas, the Pacific and southern Asia, on 145.20 MHz elsewhere). The elements
+are 1/4 inch (6.35 mm) aluminium rods, in free space:
+
+| | position along the boom | length |
+|---|---|---|
+| reflector | 0 | 1.020 m (0.492 λ) |
+| driven element, fed across a 1 cm gap | 0.460 m | 0.972 m (0.468 λ) |
+| director | 0.800 m | 0.874 m (0.421 λ) |
+
+These dimensions were optimised for the two frequencies together: on both, a
+50 Ω line connects without a matching network, and little goes to (or comes
+from) the back.
+
+| | transmit, 144.49 MHz | receive, 145.80 MHz |
+|---|---|---|
+| feed impedance | 46.0 − j3.1 Ω | 45.2 + j3.5 Ω |
+| SWR on 50 Ω (below 1.5 from 144 to 148 MHz) | 1.11 | 1.13 |
+| gain | 7.55 dBi (5.4 dBd) | 7.64 dBi (5.5 dBd) |
+| front-to-back ratio | 19.5 dB | 21.4 dB |
+| half-power beamwidth, along × across the elements | 66° × 112° | 66° × 111° |
+
+| `pattern.png` | `sweep.png` |
+|---|---|
+| ![gain around the Yagi in both planes](docs/antenna_yagi_pattern.png) | ![SWR, gain and front-to-back ratio against frequency](docs/antenna_yagi_sweep.png) |
+
+**Transmitting**, 18 mW of the 5 W heat the aluminium and the rest is radiated,
+28.5 W EIRP to the front. The field strength there is 19.5 V/m (rms) half a
+wavelength (1.04 m) from the director, 18.1 mV/m (85.2 dBuV/m) at 1 mile,
+182 µV/m at 100 miles and 12.1 µV/m at 1500 miles, about as far as the space
+station is when it rises – in free space, as for the dipole. `limit` is again
+the ICNIRP general-public reference level, 27.7 V/m at these frequencies, which
+the field exceeds within 0.50 m of the elements and out to 0.47 m in front of
+the director; the caveats above apply here too.
+
+**Receiving**, a wave of 12.2 µV/m from the front (`signal`: what 5 W EIRP make
+at 1000 km) delivers −91.1 dBm, or 6.2 µV, to a 50 Ω receiver. This is a
+solution of its own, not a figure derived from the gain: the wave drives
+currents on all three elements, with the receiver connected across the gap. By
+reciprocity the gain must predict the same power, and it does. The picture at
+the top shows the electric field in units of the arriving wave's, which comes
+from the right; a metre behind the reflector 68 % of it is left.
+
+**Not modelled** are the ground, the boom, the feed line and its balun, the
+operator, and how well the polarisations of the two stations match. The boom
+matters for building one: these lengths are for a non-conducting boom. Metal
+next to the rods makes them act shorter, and they then have to be cut longer
+(figure 10 of the NBS report [below](#antennas) has the corrections). For
+another Yagi, write one `[element.NAME]` section per element, as many as it
+has; `configs/verify_yagi_nbs.ini` is one of five.
+
 ## Configuration reference
 
 Values are expressions: `+ - * / % ^`, comparisons (`< <= > >= == !=` → 0/1),
@@ -259,7 +329,7 @@ where noted (`z` only in 3D). `#` starts a comment. Unknown keys are reported
 
 | Section | Keys (default) |
 |---|---|
-| global | `title` · `physics` = heat / elasticity (heat; see the elasticity table below) |
+| global | `title` · `physics` = heat / elasticity / antenna (heat; see the tables below) |
 | `[constants]` | `name = expression`, evaluated in order, usable everywhere (case-sensitive) |
 | `[mesh]` | `size = Lx, Ly` (2D) or `size = Lx, Ly, Lz` (3D box; z is up) — 2D also accepts `width`, `height` · `origin` (0, …) · `cells = nx, ny[, nz]` or `nx`, `ny`, `nz` (missing counts keep cells cubic; nx defaults to 64 in 2D, 32 in 3D) · `type` = rectangle / box (inferred from `size`) / tube / ibeam · 2D only: `pattern` = alternating / right / left, `thickness` (1 m) · `order` = 1 / 2: linear or quadratic elements (elasticity only; default 2) |
 | `[mesh]` `type = tube` | a solid swept along a circular arc in the x-z plane, centred on `origin`: `length` (m, along the centre line) · `bend` (radius of the arc in m; 0 = straight along x) · `radius = expr(s)` (m; `s` = 0…1 from the start to the end) · `section = expr(angle, s)` (relative radius around the centre line, default 1 = round; `angle` 0 points to the centre of the bend, +z for a straight tube, and π/2 to −y) · `cavity = expr(s)` (optional: m, radius of a round hole along the centre line, open at both ends) · `cells = along, across` (hollow: across/2 cells through the wall, 4 × across around). Sides: `start`, `end`, `surface`, and `cavity` when hollow. The radius must stay below `bend`. |
@@ -302,11 +372,23 @@ With `physics = antenna` the sections are:
 
 | Section | Keys (default) |
 |---|---|
-| `[antenna]` | `frequency` [Hz] — required · `source` = `gap` (a centre-fed wire: `power` [W] and `length` [m] required, `radius` (1 mm), `gap` (2 × radius)) / `hertzian` (an ideal point dipole for checking: `moment` = I·dl (1 A m), `radius` = half-size of the box the exact field is imposed on (λ/20)) · `limit` (0; V/m rms: report how far the field strength exceeds it, and draw it as the isoline of the V/m map) |
+| `[antenna]` | `frequency` [Hz] — required · `source` = `gap` (a centre-fed wire: `power` [W] and `length` [m] required, `radius` (1 mm), `gap` (2 × radius)) / `hertzian` (an ideal point dipole for checking: `moment` = I·dl (1 A m), `radius` = half-size of the box the exact field is imposed on (λ/20)) / `yagi` (see the next table) · `limit` (0; V/m rms: report how far the field strength exceeds it, and draw it as the isoline of the V/m map) |
 | `[mesh]` | `size = rho, z` (2 λ, 2 λ): the region shown, out to ρ from the wire and up to ±z from the feed · `pml` (λ/2): the absorbing layer around it · `cells_per_wavelength` (12): refines the whole mesh – the far cells are λ/12, the cells at the wire and the grading follow · `growth` (1.25) |
 | `[view]` | as above, plus `field` = strength / strength_db / field_lines / ez / erho / hphi (strength_db); `contours` = auto (every 10 dB, the limit, or 24 field lines) or a count; `playback` = seconds per RF period (2) |
 | `[output]` | as above; `png` (true) writes the two field-strength maps and the range chart · `chart_miles` (10; 0 = none): the range chart and `range.csv` reach this far |
 | `[probes]` | `name = rho, z` — field strength (rms) printed for each |
+
+With `source = yagi` the boom lies along x, the front towards +x, and the
+elements are parallel to y, centred on the boom:
+
+| Section | Keys (default) |
+|---|---|
+| `[antenna]` | `transmit` [Hz] and `power` [W, into the feed] — required · `receive` [Hz] (= `transmit`) · `radius` [m] of all elements that do not set their own · `gap` [m]: the feed gap at the centre of the driven element (2 × its radius) · `impedance` [Ω] of the feed line and the receiver (50) · `conductivity` [S/m] of the elements (0 = a perfect conductor) · `signal` [V/m rms]: the wave received from the front (1e-6) · `sweep = lowest, highest` [Hz] (from 3 % below to 3 % above the two frequencies) · `limit` as above (0) |
+| `[element.NAME]` | one section per element: `position` [m] along the boom and `length` [m, tip to tip] — required · `radius` [m] · `feed = true` on exactly one, the driven element |
+| `[mesh]` | the region shown, in the plane of the elements: `size = x, y` (boom + 3 λ, 2 λ), `origin` = its lower left corner (a third of the free length behind the antenna) · `cells_per_wavelength` (20): the longest cells along the elements; the short ones at the tips and the gap follow |
+| `[view]` | as above, plus `field` = strength_db / strength / ey / hz (transmitting) / receive (E along the elements while receiving, 1 = the arriving wave) (strength_db) |
+| `[output]` | as above; `png` (true) also writes the pattern and the sweep |
+| `[probes]` | `name = x, y, z` — E and H (rms) while transmitting, printed for each |
 
 With a consistent mass matrix, a sudden temperature jump on a very coarse mesh
 can undershoot slightly (e.g. 19.8 °C next to a 20 °C boundary); `mass = lumped`
@@ -440,6 +522,33 @@ through the radiation integral – an independent check, since its power must
 equal the power fed in – and so does the Poynting flux through the region's
 boundary.
 
+**Yagis (`src/yagi.cpp`, `src/yagi_app.cpp`).** Parallel rods have no common
+axis, so the half-plane equation does not apply, and a 3D mesh around rods a few
+millimetres thin and a good part of a wavelength apart would take millions of
+cells. But the only unknown is the current I(y) along the rods: the field it
+makes in free space follows exactly from the Green's function G = e^{−jkR}/R.
+The finite elements therefore lie on the elements of the antenna alone, as lines
+with a quadratic current. The field along a rod must be what drives the current
+through its surface impedance Z_s (skin effect; zero for a perfect conductor),
+which for every test function v means
+(jη/4π) (k ∬ v I G − (1/k) ∬ v′ I′ G) + ∫ Z_s/(2πa) v I = ∫ v E_applied, summed
+over all pairs of rods – the electric field integral equation in Galerkin form,
+or method of moments. Radiation into infinite space is part of G: there is no
+outer boundary and no absorbing layer, and the matrix is dense and symmetric but
+small (129 unknowns for three elements), so it is factorised directly. What
+needs care is a rod's effect on itself. The usual thin-wire kernel puts the
+current on the axis and breaks down once cells are shorter than the radius,
+which is just the scale on which charge piles up at the tips and the gap. Here
+the current flows on the surface: the mean of 1/R between two rings is exactly
+1/agm(R_max, R_min), with the arithmetic–geometric mean, and the cells shrink to
+the size of the radius there, and below it when the mesh is refined. As G
+depends only on the distance u = s − t along the rods, each pair of cells takes
+a single integral over u, on panels that shorten towards its peak at u = 0. One
+factorisation then serves both jobs of the antenna: a voltage across the gap,
+scaled so the feed delivers `power`, and a plane wave from the front with the
+receiver's impedance in the gap. Maps, probes, range and pattern are integrals
+over those currents.
+
 ## Verification and performance
 
 Measured on an Intel Arc A550M (discrete), Mesa ANV driver.
@@ -555,6 +664,55 @@ moves by 1 Ω from 12 to 24 cells per wavelength (72.6 + j1.0 → 72.7 + j2.0 Ω
 the field strength at 1 m by 1.4 %. The 53 k-unknown solve (band 360) takes 2 s;
 202 k unknowns 12 s.
 
+**Yagi solver against the finite-element one** (`verify_yagi_dipole.ini`): a
+Yagi of one element is the dipole above, solved in an entirely different way –
+for the current on the wire instead of the field on a mesh around it:
+
+| | `antenna_dipole.ini`, 24 cells per wavelength | as a one-element Yagi |
+|---|---|---|
+| feed impedance | 72.7 + j2.0 Ω | 72.5 + j1.3 Ω |
+| directivity | 2.14 dBi | 2.14 dBi |
+| field strength at 0.25 / 0.5 / 1 m broadside | 73.1 / 42.0 / 21.9 V/m | 73.2 / 41.9 / 21.8 V/m |
+| field strength 0.25 m above the tip | 27.6 V/m | 27.4 V/m |
+
+**Yagis against measurements**: the US National Bureau of Standards measured six
+of them at 400 MHz, on a non-conducting boom (P. P. Viezbicke, [*Yagi Antenna
+Design*](https://www.nist.gov/publications/yagi-antenna-design), NBS Technical
+Note 688, 1976); it believed the gains accurate to 0.5 dB. NEC-2 is the classic
+program for wire antennas, here with 21 segments per element:
+
+| gain over a dipole [dBd] | measured | this model | NEC-2 |
+|---|---|---|---|
+| 0.4 λ long, 3 elements | 7.1 | 6.80 | 6.87 |
+| 0.8 λ, 5 elements (`verify_yagi_nbs.ini`) | 9.2 | 9.06 | 9.08 |
+| 1.2 λ, 6 elements | 10.2 | 10.24 | 10.29 |
+| 2.2 λ, 12 elements | 12.25 | 12.07 | 12.07 |
+| 3.2 λ, 17 elements | 13.4 | 13.21 | 13.17 |
+| 4.2 λ, 15 elements | 14.2 | 13.94 | 13.94 |
+
+The pattern of the one with five elements was measured as 48° × 56° wide with
+15 dB front-to-back; the model gives 48° × 58° and 14.4 dB. The shortest one
+does not fit as well: with the director length printed in the report, 0.424 λ,
+both programs give 60° × 88° and 15 dB where 57° × 72° and 8 dB were measured.
+With 0.442 λ they come close (the model: 55° × 74°, 9 dB, 7.5 dBd), so two
+digits were probably swapped in print; the table keeps the printed length.
+
+**The 2 m Yagi** (`antenna_yagi.ini`), against NEC-2 as well:
+
+| | transmit: this model | NEC-2 | receive: this model | NEC-2 |
+|---|---|---|---|---|
+| feed impedance | 46.0 − j3.1 Ω | 46.0 − j3.0 Ω | 45.2 + j3.5 Ω | 45.1 + j3.6 Ω |
+| gain | 7.55 dBi | 7.55 dBi | 7.64 dBi | 7.63 dBi |
+| front-to-back ratio | 19.5 dB | 19.4 dB | 21.4 dB | 21.4 dB |
+
+Going from 10 to 80 cells per wavelength moves the impedance by less than 0.4 Ω
+and the gain by at most 0.01 dB. The power radiated, integrated over the far
+field, plus the loss in the aluminium is the power fed in to 0.01 %. The
+distance from the elements within which the field exceeds `limit` agrees to 2 mm
+with a search over 4.5 million random points around the antenna. All 104
+frequencies of the sweep take 0.05 s on 16 cores, the whole run with its
+pictures and animations about a second.
+
 ## Layout
 
 ```
@@ -565,6 +723,7 @@ configs/            example problems: simple_plate, heat_spreader, verify_sine (
                     verify_sine_3d, verify_tube, verify_hollow_tube (3D)
                     ibeam, ibeam_cantilever, verify_bending (3D elasticity)
                     antenna_dipole, verify_hertzian (antennas)
+                    antenna_yagi, verify_yagi_dipole, verify_yagi_nbs (Yagi antennas)
 shaders/            compute kernels (CG, explicit step) and render shaders
 src/
   main.cpp          CLI, heat: window loop, headless loop, summary
@@ -582,6 +741,9 @@ src/
   elastic_output.*  elasticity CSV and VTK writers
   antenna.*         axisymmetric time-harmonic Maxwell: graded mesh, PML, banded complex solver
   antenna_app.cpp   antenna front end: summary, CSV, field maps, animation, window
+  yagi.*            Yagis: integral equation for the currents on the elements, near and far field
+  yagi_app.cpp      Yagi front end: transmit/receive summary, sweep, charts, CSV, field maps
+  antenna_view.*    shared by both: range chart, VTK writer, pictures, animations, window
   renderer.*, presenter.*   Vulkan rendering (2D map, 3D scene with cuts, deformed shapes), swapchain
   output.*, image_io.*      CSV, VTK, PNG, GIF writers
 ```
@@ -601,10 +763,12 @@ src/
   breakpoints with a solid mask carries over directly to channels, tees and box
   sections), root fillets, compression-only supports, natural frequencies, and a
   mixed-precision GPU V-cycle under the double-precision CG.
-* Antennas: a ground plane (a monopole is half of this mesh with E_t = 0 on
-  z = 0), loading coils and other rotationally symmetric shapes; antennas that
-  are not rotationally symmetric need the 3D vector wave equation (edge
-  elements).
+* Antennas: a ground plane (a monopole is half of the axisymmetric mesh with
+  E_t = 0 on z = 0, a Yagi over ground gets an image of every element), loading
+  coils and other rotationally symmetric shapes; rods in any direction in the
+  integral equation (folded dipoles, crossed Yagis for circular polarisation);
+  a matching network or a metal boom. Antennas made of surfaces or dielectrics
+  without symmetry need the 3D vector wave equation (edge elements).
 
 ## AI-assisted development
 

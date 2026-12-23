@@ -15,6 +15,8 @@ const char* kViewModes[] = {"surface", "clip", "octant", "slices"};
 const std::vector<std::string> kElasticFields = {"von_mises", "displacement", "ux", "uy",  "uz", "sxx",
                                                  "syy",       "szz",          "sxy", "syz", "sxz"};
 const std::vector<std::string> kAntennaFields = {"strength_db", "strength", "field_lines", "ez", "erho", "hphi"};
+const std::vector<std::string> kYagiFields = {"strength_db", "strength", "ey", "hz", "receive"};
+constexpr double kSpeedOfLight = 299792458.0;  // m/s
 
 std::string fmt(double v) {
     char buf[32];
@@ -238,6 +240,7 @@ void parseIBeam(const SectionReader& r, MeshDef& md) {
 
 const std::vector<std::string>& elasticFieldNames() { return kElasticFields; }
 const std::vector<std::string>& antennaFieldNames() { return kAntennaFields; }
+const std::vector<std::string>& yagiFieldNames() { return kYagiFields; }
 
 const char* supportTypeName(SupportType t) {
     switch (t) {
@@ -342,20 +345,10 @@ void parseOutputCommon(const SectionReader& out, ProblemDef& p, const std::strin
     if (p.output.gifFps > 50) out.fail("gif_fps", "GIF frame rate must be <= 50");
 }
 
-// physics = antenna: [antenna], [mesh] (the region around it), [view], [output], [probes].
-void parseAntenna(const Config& cfg, const Constants& consts, ProblemDef& p, const std::string& stem) {
-    auto reader = [&](const std::string& name) { return SectionReader(cfg, cfg.section(name), consts); };
-    for (const char* name : {"material", "initial", "time", "gravity", "faces", "verify", "solver", "boundary", "source"})
-        if (cfg.section(name) || !cfg.sectionsWithPrefix(name).empty())
-            throw std::runtime_error(cfg.path + ": [" + name + "] is not used by antenna problems (physics = antenna)");
-    constexpr double c0 = 299792458.0;
-    AntennaDef& a = p.antenna;
-    SectionReader an = reader("antenna");
-    if (!an.exists()) throw std::runtime_error(cfg.path + ": missing [antenna] section");
-    a.source = toLower(an.str("source", "gap"));
-    if (a.source != "gap" && a.source != "hertzian") an.fail("source", "expected gap (a centre-fed wire) or hertzian");
+// source = gap or hertzian: the rotationally symmetric antenna and the mesh around it.
+void parseSymmetricAntenna(const SectionReader& an, const SectionReader& ms, AntennaDef& a) {
     a.frequency = positive(an, "frequency", an.numberRequired("frequency"));
-    const double lambda = c0 / a.frequency;
+    const double lambda = kSpeedOfLight / a.frequency;
     if (a.source == "gap") {
         a.power = positive(an, "power", an.numberRequired("power"));
         a.length = positive(an, "length", an.numberRequired("length"));
@@ -370,10 +363,6 @@ void parseAntenna(const Config& cfg, const Constants& consts, ProblemDef& p, con
         for (const char* key : {"power", "length", "gap"})
             if (an.has(key)) an.fail(key, "not used by source = hertzian (moment and radius set the point dipole)");
     }
-    a.limit = an.number("limit", 0.0);
-    if (a.limit < 0) an.fail("limit", "must be >= 0 (V/m rms; 0 = none)");
-
-    SectionReader ms = reader("mesh");
     const std::vector<double> size = ms.numbers("size");
     if (!size.empty()) {
         if (size.size() != 2) ms.fail("size", "expected size = rho, z: the region around the antenna (m)");
@@ -393,6 +382,122 @@ void parseAntenna(const Config& cfg, const Constants& consts, ProblemDef& p, con
     if (!(a.growth >= 1.05 && a.growth <= 2.0)) ms.fail("growth", "must be in [1.05, 2]");
     for (const char* key : {"type", "cells", "nx", "ny", "nz", "length", "width", "height", "order", "origin"})
         if (ms.has(key)) ms.fail(key, "not used by antenna problems (size, pml, cells_per_wavelength, growth)");
+}
+
+// source = yagi: the antenna, one [element.NAME] section per element, and the region to show.
+void parseYagi(const Config& cfg, const Constants& consts, const SectionReader& an, const SectionReader& ms,
+               AntennaDef& a) {
+    if (an.has("frequency")) an.fail("frequency", "source = yagi takes the frequencies as transmit and receive");
+    for (const char* key : {"length", "moment"})
+        if (an.has(key)) an.fail(key, "not used by source = yagi (every element has its own [element.NAME] section)");
+    a.frequency = positive(an, "transmit", an.numberRequired("transmit"));
+    a.receive = positive(an, "receive", an.number("receive", a.frequency));
+    a.power = positive(an, "power", an.numberRequired("power"));
+    a.impedance = positive(an, "impedance", an.number("impedance", 50.0));
+    a.conductivity = an.number("conductivity", 0.0);
+    if (a.conductivity < 0) an.fail("conductivity", "must be >= 0 (S/m; 0 = a perfect conductor)");
+    a.signal = positive(an, "signal", an.number("signal", 1e-6));
+    a.sweep[0] = 0.97 * std::min(a.frequency, a.receive);
+    a.sweep[1] = 1.03 * std::max(a.frequency, a.receive);
+    if (an.has("sweep")) {
+        const std::vector<double> f = an.numbers("sweep");
+        if (f.size() != 2 || !(f[0] > 0) || !(f[1] > f[0]))
+            an.fail("sweep", "expected sweep = lowest, highest frequency (Hz)");
+        a.sweep[0] = f[0];
+        a.sweep[1] = f[1];
+    }
+    const double lambda = kSpeedOfLight / a.frequency;
+    const double shortest = kSpeedOfLight / std::max({a.frequency, a.receive, a.sweep[1]});
+
+    // The elements, from the rear to the front of the boom.
+    const double commonRadius = an.has("radius") ? positive(an, "radius", an.number("radius", 0.0)) : 0.0;
+    int fed = 0;
+    for (const ConfigSection* s : cfg.sectionsWithPrefix("element")) {
+        SectionReader r(cfg, s, consts);
+        ElementDef el;
+        el.name = s->name.substr(std::string("element.").size());
+        el.position = r.numberRequired("position");
+        el.length = positive(r, "length", r.numberRequired("length"));
+        if (el.length > 10.0 * lambda) r.fail("length", "longer than 10 wavelengths (it is in metres)");
+        if (!r.has("radius") && !(commonRadius > 0))
+            r.fail("radius", "required key is missing (here, or in [antenna] for all elements)");
+        el.radius = positive(r, "radius", r.number("radius", commonRadius));
+        if (!(el.radius < 0.05 * el.length) || !(el.radius < 0.01 * shortest))
+            r.fail("radius",
+                   "an element must be much thinner than it is long (< 1/20) and than the wavelength (< 1/100)");
+        el.feed = r.boolean("feed", false);
+        if (el.feed) {
+            ++fed;
+            a.gap = positive(an, "gap", an.number("gap", 2.0 * el.radius));
+            if (!(a.gap < 0.5 * el.length)) an.fail("gap", "must be shorter than half the driven element");
+        }
+        a.elements.push_back(el);
+    }
+    if (a.elements.empty())
+        throw std::runtime_error(cfg.path + ": source = yagi needs an [element.NAME] section for every element");
+    if (fed != 1)
+        throw std::runtime_error(cfg.path + ": exactly one [element.NAME] must have feed = true (the driven " +
+                                 "element), " + std::to_string(fed) + " have");
+    std::stable_sort(a.elements.begin(), a.elements.end(),
+                     [](const ElementDef& p, const ElementDef& q) { return p.position < q.position; });
+    double longest = 0.0;
+    for (size_t i = 0; i < a.elements.size(); ++i) {
+        const ElementDef& el = a.elements[i];
+        longest = std::max(longest, el.length);
+        if (i > 0 && !(el.position - a.elements[i - 1].position >= 4.0 * (el.radius + a.elements[i - 1].radius)))
+            throw std::runtime_error(cfg.path + ": elements '" + a.elements[i - 1].name + "' and '" + el.name +
+                                     "' are too close together (at least 4 x the sum of their radii apart)");
+    }
+
+    // The region shown, in the plane of the elements: unless told otherwise, a
+    // third of what the boom leaves free lies behind the antenna.
+    const double rear = a.elements.front().position, front = a.elements.back().position;
+    if (front - rear > 25.0 * lambda)
+        throw std::runtime_error(cfg.path + ": the boom is longer than 25 wavelengths (positions are in metres)");
+    std::vector<double> size = ms.numbers("size"), origin = ms.numbers("origin");
+    if (!ms.has("size")) size = {front - rear + 3.0 * lambda, std::max(2.0 * lambda, longest + lambda)};
+    if (size.size() != 2 || !(size[0] > 0) || !(size[1] > 0))
+        ms.fail("size", "expected size = along the boom, along the elements: the region shown (m)");
+    if (!ms.has("origin")) origin = {rear - (size[0] - (front - rear)) / 3.0, -0.5 * size[1]};
+    if (origin.size() != 2) ms.fail("origin", "expected origin = x, y: the lower left corner of the region shown (m)");
+    a.region[0] = origin[0];
+    a.region[1] = origin[1];
+    a.region[2] = origin[0] + size[0];
+    a.region[3] = origin[1] + size[1];
+    const double margin = 0.1 * lambda;
+    if (a.region[0] > rear - margin || a.region[2] < front + margin || a.region[1] > -0.5 * longest - margin ||
+        a.region[3] < 0.5 * longest + margin)
+        ms.fail("size", "the region must reach at least a tenth of a wavelength past the antenna on every side");
+    if (std::max(size[0], size[1]) > 30.0 * shortest) ms.fail("size", "the region must be at most 30 wavelengths wide");
+    a.cellsPerWavelength = ms.number("cells_per_wavelength", 20.0);
+    if (!(a.cellsPerWavelength >= 4 && a.cellsPerWavelength <= 1000))
+        ms.fail("cells_per_wavelength", "must be in [4, 1000]");
+    for (const char* key : {"type", "cells", "nx", "ny", "nz", "length", "width", "height", "order", "pml", "growth"})
+        if (ms.has(key)) ms.fail(key, "not used by source = yagi (size, origin, cells_per_wavelength)");
+}
+
+// physics = antenna: [antenna], [mesh] (the region around it), [view], [output], [probes].
+void parseAntenna(const Config& cfg, const Constants& consts, ProblemDef& p, const std::string& stem) {
+    auto reader = [&](const std::string& name) { return SectionReader(cfg, cfg.section(name), consts); };
+    for (const char* name : {"material", "initial", "time", "gravity", "faces", "verify", "solver", "boundary", "source"})
+        if (cfg.section(name) || !cfg.sectionsWithPrefix(name).empty())
+            throw std::runtime_error(cfg.path + ": [" + name + "] is not used by antenna problems (physics = antenna)");
+    AntennaDef& a = p.antenna;
+    SectionReader an = reader("antenna"), ms = reader("mesh");
+    if (!an.exists()) throw std::runtime_error(cfg.path + ": missing [antenna] section");
+    a.source = toLower(an.str("source", "gap"));
+    const bool yagi = a.source == "yagi";
+    if (yagi) {
+        parseYagi(cfg, consts, an, ms, a);
+    } else if (a.source == "gap" || a.source == "hertzian") {
+        if (!cfg.sectionsWithPrefix("element").empty())
+            throw std::runtime_error(cfg.path + ": [element.*] sections need source = yagi in [antenna]");
+        parseSymmetricAntenna(an, ms, a);
+    } else {
+        an.fail("source", "expected gap (a centre-fed wire), yagi or hertzian (an ideal point dipole)");
+    }
+    a.limit = an.number("limit", 0.0);
+    if (a.limit < 0) an.fail("limit", "must be >= 0 (V/m rms; 0 = none)");
     p.mesh.kind = "antenna";
     p.mesh.dim = 2;
     p.mesh.order = 2;
@@ -402,7 +507,7 @@ void parseAntenna(const Config& cfg, const Constants& consts, ProblemDef& p, con
     SectionReader vw = reader("view");
     parseViewCommon(vw, p, "turbo", 2.0);
     p.view.field = toLower(vw.str("field", "strength_db"));
-    const std::vector<std::string>& fields = antennaFieldNames();
+    const std::vector<std::string>& fields = yagi ? yagiFieldNames() : antennaFieldNames();
     if (std::find(fields.begin(), fields.end(), p.view.field) == fields.end()) {
         std::string list;
         for (const std::string& f : fields) list += (list.empty() ? "" : ", ") + f;
@@ -423,6 +528,12 @@ void parseAntenna(const Config& cfg, const Constants& consts, ProblemDef& p, con
     if (const ConfigSection* ps = cfg.section("probes")) {
         for (const ConfigEntry& e : ps->entries) {
             std::vector<double> v = pr.numbers(e.key);
+            if (yagi) {
+                if (v.size() != 3)
+                    pr.fail(e.key, "expected name = x, y, z (along the boom, along the elements, across; m)");
+                p.output.probes.push_back({e.key, v[0], v[1], v[2]});
+                continue;
+            }
             if (v.size() != 2) pr.fail(e.key, "expected name = rho, z (distance from the antenna axis, height; m)");
             p.output.probes.push_back({e.key, std::fabs(v[0]), v[1], 0.0});
         }

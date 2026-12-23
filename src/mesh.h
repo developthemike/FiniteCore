@@ -109,6 +109,10 @@ struct IBeamSpec {
 };
 Mesh makeIBeamMesh(const IBeamSpec& spec);
 
+// Grid lines from a to b: cells of size ha next to a and hb next to b,
+// growing by the factor q towards the middle, at most hmax.
+std::vector<double> gradedLine(double a, double b, double ha, double hb, double hmax, double q);
+
 // A 2D mesh on a tensor-product grid with arbitrary (increasing) line
 // positions xs and ys. Every cell (i, j) for which solid(i, j) holds is cut
 // into two triangles, the diagonal mirrored about y = mirrorY so the mesh is

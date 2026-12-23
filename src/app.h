@@ -62,7 +62,9 @@ void applyNavigation(WindowInput& input, View3D& view, const View3D& configView,
 
 // The static elasticity front end (physics = elasticity).
 int runElasticity(const Options& opt, const ProblemDef& prob, const Mesh& mesh);
-// The antenna front end (physics = antenna); it builds its own mesh.
+// The antenna front ends (physics = antenna), for rotationally symmetric antennas
+// and for Yagis; they build their own meshes.
 int runAntenna(const Options& opt, const ProblemDef& prob);
+int runYagi(const Options& opt, const ProblemDef& prob);
 
 }  // namespace fc

@@ -76,6 +76,9 @@ add_executable(finitecore
   src/elastic_app.cpp
   src/antenna.cpp
   src/antenna_app.cpp
+  src/antenna_view.cpp
+  src/yagi.cpp
+  src/yagi_app.cpp
   src/chart.cpp
   ${SHADER_HEADERS})
 target_include_directories(finitecore PRIVATE src ${CMAKE_CURRENT_BINARY_DIR}/generated)
